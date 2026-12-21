@@ -4,7 +4,8 @@
 python3 recipe/tools/crysta_pin.py state --sha SHA --set linux|full [--again]
     prints `run=` for $GITHUB_OUTPUT. A commit is tested once: a run that finds
     its qualification names the run that made it, and one that finds another run testing the
-    commit waits for that run. --again tests it whatever is found.
+    commit waits for that run. A published release answers for both sets, and `full` ends at once
+    when another `full` run is at work on the commit. --again tests it whatever is found.
 python3 recipe/tools/crysta_pin.py machine --sha SHA
     prints `run=true` when this machine has AVX-512 and no earlier job of the run tested it
 
@@ -24,6 +25,7 @@ from pathlib import Path
 from crysta_recipe import gh, recipe
 from crysta_sdk import COMPILED, NATIVE
 from crysta_sdk_reuse import index_name, newest, trusted
+from publish import releases
 
 QUALIFIED = 'crysta-qualification-{set}-{sha}'
 TESTING = 'crysta-testing-{set}-{sha}'
@@ -62,8 +64,22 @@ def testing(repo: str, sha: str, asked: str, own: int) -> int | None:
     return None
 
 
+def published(repo: str, sha: str) -> bool:
+    """Whether the commit's release is out. One that can still be changed is refused."""
+    for release in releases(repo, f'build-{sha}'):
+        if release['draft']:
+            continue
+        if release.get('immutable') is not True:
+            raise SystemExit(f'crysta-pin: build-{sha} is published but can still be changed')
+        print(f'crysta-pin: build-{sha} is published', file=sys.stderr)
+        return True
+    return False
+
+
 def state(repo: str, sha: str, asked: str, *, again: bool) -> str:
     """Whether this run builds and tests the commit: `true` or `false`."""
+    if not again and published(repo, sha):
+        return 'false'
     platforms = ('linux-64',) if asked == 'linux' else (*NATIVE, *COMPILED)
     own, started = int(os.environ['GITHUB_RUN_ID']), time.monotonic()
     while True:
@@ -73,6 +89,8 @@ def state(repo: str, sha: str, asked: str, *, again: bool) -> str:
         if done or not other or time.monotonic() - started > DEADLINE:
             break
         print(f'crysta-pin: run {other} is testing crysta {sha}', file=sys.stderr)
+        if asked == 'full':
+            return 'false'  # that run publishes the commit
         time.sleep(PAUSE)
     made = recipe()
     names = [index_name(platform, sha, made) for platform in platforms]
@@ -81,6 +99,11 @@ def state(repo: str, sha: str, asked: str, *, again: bool) -> str:
         # Whoever asks for the jobs' results finds their run here.
         run = f'run={done[0]}/{done[1]}'
         print(f'crysta-ci qualified sha={sha} set={asked} {run}', file=sys.stderr)
+        # The run may have published it since the first look.
+        if asked == 'full' and not published(repo, sha):
+            raise SystemExit(
+                f'crysta-pin: run {done[0]} passed but published nothing; rerun its failed jobs'
+            )
     return str(bool(missing) or not done).lower()
 
 
