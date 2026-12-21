@@ -1,0 +1,115 @@
+# SPDX-License-Identifier: BSD-3-Clause
+"""What crysta-pin.yml still has to build and test for a crysta commit (edi ADR-0147).
+
+python3 tools/ci/crysta_pin.py state --sha SHA --set linux|full [--again]
+    prints `run=` for $GITHUB_OUTPUT. A commit is tested once: a run that finds
+    its qualification names the run that made it, and one that finds another run testing the
+    commit waits for that run. --again tests it whatever is found.
+python3 tools/ci/crysta_pin.py machine --sha SHA
+    prints `run=true` when this machine has AVX-512 and no earlier job of the run tested it
+
+Archives that are gone or were made by another recipe count as not tested, so the results always
+belong to the archives edi takes.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+from crysta_archives import DEADLINE, PAUSE, gh, recipe
+from crysta_sdk import COMPILED, NATIVE
+from crysta_sdk_reuse import index_name, newest, trusted
+
+QUALIFIED = 'crysta-qualification-{set}-{sha}'
+TESTING = 'crysta-testing-{set}-{sha}'
+MACHINE = 'crysta-avx512-{sha}'
+FLAG = 'avx512f'  # what crysta's own dispatcher asks the CPU for
+
+
+def artifacts(repo: str, name: str) -> list[dict]:
+    listed = gh('api', f'repos/{repo}/actions/artifacts?name={name}&per_page=100')
+    return json.loads(listed).get('artifacts') or []
+
+
+def of(repo: str, pattern: str, sha: str, asked: str) -> tuple[int, int] | None:
+    """The run and attempt that stored this for the commit; the full set holds the Linux one."""
+    for name in dict.fromkeys((asked, 'full')):
+        title = pattern.format(set=name, sha=sha)
+        if artifact := newest(artifacts(repo, title), title):
+            run = artifact['workflow_run']['id']
+            record = json.loads(gh('api', f'repos/{repo}/actions/runs/{run}'))
+            return run, record['run_attempt']
+    return None
+
+
+def testing(repo: str, sha: str, asked: str, own: int) -> int | None:
+    """Another run that is testing this commit now."""
+    for name in dict.fromkeys((asked, 'full')):
+        title = TESTING.format(set=name, sha=sha)
+        for artifact in artifacts(repo, title):
+            run = (artifact.get('workflow_run') or {}).get('id')
+            if not run or run == own or artifact.get('expired'):
+                continue
+            if json.loads(gh('api', f'repos/{repo}/actions/runs/{run}'))['status'] != 'completed':
+                return run
+    return None
+
+
+def state(repo: str, sha: str, asked: str, *, again: bool) -> str:
+    """Whether this run builds and tests the commit: `true` or `false`."""
+    platforms = ('linux-64',) if asked == 'linux' else (*NATIVE, *COMPILED)
+    own, started = int(os.environ['GITHUB_RUN_ID']), time.monotonic()
+    while True:
+        # Another run is read first: one that ends between the two reads has stored its result.
+        other = None if again else testing(repo, sha, asked, own)
+        done = None if again else of(repo, QUALIFIED, sha, asked)
+        if done or not other or time.monotonic() - started > DEADLINE:
+            break
+        print(f'crysta-pin: run {other} is testing crysta {sha}', file=sys.stderr)
+        time.sleep(PAUSE)
+    made = recipe()
+    names = [index_name(platform, sha, made) for platform in platforms]
+    missing = [name for name in names if not trusted(repo, artifacts(repo, name), name)[0]]
+    if done and not missing:
+        # Whoever asks for the jobs' results finds their run here.
+        run = f'run={done[0]}/{done[1]}'
+        print(f'crysta-ci qualified sha={sha} set={asked} {run}', file=sys.stderr)
+    return str(bool(missing) or not done).lower()
+
+
+def machine(repo: str, sha: str, cpuinfo: Path = Path('/proc/cpuinfo')) -> bool:
+    """Whether this job is the one that runs the tests that need AVX-512."""
+    name, own = MACHINE.format(sha=sha), int(os.environ['GITHUB_RUN_ID'])
+    if any((a.get('workflow_run') or {}).get('id') == own for a in artifacts(repo, name)):
+        print('crysta-pin: an earlier job of this run has tested it', file=sys.stderr)
+        return False
+    lines = cpuinfo.read_text(encoding='utf-8').splitlines()
+    flags = next((line.split(':')[1].split() for line in lines if line.startswith('flags')), [])
+    print(f'crysta-pin: this machine has{"" if FLAG in flags else " no"} AVX-512', file=sys.stderr)
+    return FLAG in flags
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    asked = sub.add_parser('state')
+    asked.add_argument('--set', choices=('linux', 'full'), required=True)
+    asked.add_argument('--again', action='store_true')
+    for command in (asked, sub.add_parser('machine')):
+        command.add_argument('--sha', required=True)
+    args = parser.parse_args()
+    repo = os.environ['GITHUB_REPOSITORY']
+    if args.command == 'machine':
+        print(f'run={str(machine(repo, args.sha)).lower()}')
+        return 0
+    print(f'run={state(repo, args.sha, args.set, again=args.again)}')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

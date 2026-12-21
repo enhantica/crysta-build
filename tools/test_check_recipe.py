@@ -52,6 +52,9 @@ class Keys(unittest.TestCase):
             'a secret by index': found({'run': 'x', 'env': {'A': "${{ secrets['OTHER'] }}"}}),
             'a cache beside the source': found(FETCH, {'uses': 'actions/cache/save@v4'}),
             'a cache that saves by itself': found(FETCH, {'uses': 'actions/cache@v4'}),
+            'a cache the store action saves': found(
+                FETCH, {'uses': './.github/actions/store', 'with': {'key': 'a', 'path': 'b'}}
+            ),
             'lint with an environment': found(name='lint.yml'),
             'the keys handed on': found(
                 uses='someone/else/.github/workflows/a.yml@v1', secrets='inherit'

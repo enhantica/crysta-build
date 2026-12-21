@@ -25,6 +25,7 @@ RECIPE = re.compile(
 )
 TOKEN = 'actions/create-github-app-token@'
 SOURCE = './.github/actions/crysta-source'
+STORE = './.github/actions/store'
 # Which environment holds each key.
 KEYS = {'CRYSTA_SOURCE_KEY': 'crysta-source', 'CRYSTA_PUBLISHER_KEY': 'release'}
 # Not keys: GitHub's own token, and the password the failing ISODISTORT cases are stored under.
@@ -107,13 +108,16 @@ def workflow_problems(name: str, workflow: dict) -> list[str]:
     for key, job in (workflow.get('jobs') or {}).items():
         where = f'{name}/{key}'
         found += key_problems(where, job) + token_problems(where, job)
-        # A called workflow of this repository reads its environments' keys only when they are passed on.
+        # A called workflow of this repository gets its environments' keys only when passed on.
         if job.get('secrets') == 'inherit' and not str(job.get('uses', '')).startswith(
             './.github/workflows/'
         ):
             found.append(f'{where}: hands the keys to another repository')
         uses = [str(step.get('uses', '')) for step in job.get('steps') or []]
-        if SOURCE in uses and any(SAVES.match(use) for use in uses):
+        keeps = [step for step in job.get('steps') or [] if (step.get('with') or {}).get('key')]
+        if SOURCE in uses and (
+            any(SAVES.match(use) for use in uses) or any(s.get('uses') == STORE for s in keeps)
+        ):
             found.append(f"{where}: a job with crysta's source saves a cache")
         if name == 'lint.yml' and job.get('environment'):
             found.append(f'{where}: lint names an environment')
