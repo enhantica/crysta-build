@@ -1,0 +1,700 @@
+{
+ "about": "The jobs and steps each run must have. lint checks every change against main's copy of this file. `if` lists the accepted condition texts, `runs` how many matrix jobs share a name. To remove or rename a job or step, first merge a `retired` row with workflow, job, step, date and reason.",
+ "routes": {
+  "linux": {
+   "workflow": "build.yml",
+   "jobs": [
+    "pin",
+    "crysta-sdk / resolve",
+    "crysta / plan",
+    "crysta / checks · Linux",
+    "crysta / tidy · Linux",
+    "crysta / Prepare Linux Python compiler cache",
+    "crysta / python full · Linux",
+    "crysta / avx512 · Linux",
+    "crysta / browser observers",
+    "crysta / edi verification",
+    "crysta / cpp full · Linux · cpp",
+    "crysta / cpp full · Linux · scalar",
+    "crysta / cpp full · Linux · lto",
+    "crysta / cpp full · Linux · seeded",
+    "crysta / cppcheck · Linux",
+    "crysta / asan · Linux",
+    "crysta / asan pool · Linux",
+    "crysta / release · Linux",
+    "crysta / performance · Linux",
+    "crysta / coverage",
+    "qualification"
+   ]
+  },
+  "full": {
+   "workflow": "build.yml",
+   "jobs": [
+    "pin",
+    "crysta-sdk / resolve",
+    "crysta-sdk / crysta SDK",
+    "crysta / plan",
+    "crysta / checks · Linux",
+    "crysta / checks · macOS",
+    "crysta / tidy · Linux",
+    "crysta / Prepare Linux Python compiler cache",
+    "crysta / python full · Linux",
+    "crysta / avx512 · Linux",
+    "crysta / browser observers",
+    "crysta / edi verification",
+    "crysta / cpp full · Linux · cpp",
+    "crysta / cpp full · Linux · scalar",
+    "crysta / cpp full · Linux · lto",
+    "crysta / cpp full · Linux · seeded",
+    "crysta / full · macOS",
+    "crysta / cppcheck · Linux",
+    "crysta / asan · Linux",
+    "crysta / asan pool · Linux",
+    "crysta / asan · macOS",
+    "crysta / release · Linux",
+    "crysta / performance · Linux",
+    "crysta / performance · macOS",
+    "crysta / coverage",
+    "crysta / wheels · Linux",
+    "qualification",
+    "publish"
+   ]
+  },
+  "lint": {
+   "workflow": "lint.yml",
+   "jobs": [
+    "lint"
+   ]
+  }
+ },
+ "workflows": {
+  "build.yml": {
+   "pin": {
+    "if": [
+     [
+      "github.ref == 'refs/heads/main'"
+     ]
+    ],
+    "steps": {
+     "Refuse an edi commit that is on neither dev nor main": {},
+     "Refuse edi tools that do not read the source's name": {},
+     "Mint a crysta read token": {},
+     "Name both repositories and the commit": {},
+     "Whether the commit is still to build and test": {},
+     "Say that this run tests the commit": {
+      "if": [
+       "steps.state.outputs.run == 'true'"
+      ]
+     }
+    }
+   },
+   "crysta-sdk / resolve": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main'"
+     ]
+    ],
+    "steps": {
+     "The crysta commit asked for": {},
+     "The requested archives": {}
+    }
+   },
+   "crysta-sdk / crysta SDK": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main'"
+     ],
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && needs.resolve.outputs.compile != '[]'"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "The SDK's producer record": {},
+     "Index the SDK by its commit and recipe": {}
+    },
+    "runs": 2
+   },
+   "crysta / plan": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'"
+     ]
+    ],
+    "steps": {
+     "The Python suite's parts on each platform": {}
+    }
+   },
+   "crysta / checks · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "This run's crysta SDK, for the consumer smoke": {},
+     "The SDK this job consumes": {},
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Spike-import guard": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "No-logging-in-parallel guard": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "One entity-path composition": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Keyed item fields all exchanged": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "One write boundary": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Computed-unit inputs classified and walked": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "One column table for every category": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Token fields resolved through the vocabulary table": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Each descent reads the same as id, label and guide entry": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Symmetry operators keep the one-digit symmetry code": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "MAGNDATA examples carry their terms": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Parameter dictionary sync": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Build C++ extension + CLI": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "warnings-as-errors build": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "clang-format": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Sanitizer-guard negative control (configure-only)": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Unit coverage, PR subset (clang -O0 + LLVM)": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "LTO premise (configure-only, fail-closed IPO probe)": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Boundary guard — empty grid raises ValueError": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Contract checks (vocabulary, corpus, Python surface, nav, unit tier)": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Runtime-manifest equality audit": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "Python-surface coverage of the unit tier": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "ruff lint + format (gating)": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "docs build --strict (gating)": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
+     "SDK consumer smoke (find_package + crysta --perf-info)": {
+      "if": [
+       "!cancelled()"
+      ]
+     }
+    }
+   },
+   "crysta / checks · macOS": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "This run's crysta SDK, for the consumer smoke": {},
+     "The SDK this job consumes": {},
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "warnings-as-errors build": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "clang-tidy": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'macOS')"
+      ]
+     },
+     "cppcheck": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'macOS')"
+      ]
+     },
+     "clang-format": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Sanitizer-guard negative control (configure-only)": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "LTO premise (configure-only, fail-closed IPO probe)": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Boundary guard — empty grid raises ValueError": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "SDK consumer smoke (find_package + crysta --perf-info)": {
+      "if": [
+       "!cancelled()"
+      ]
+     }
+    }
+   },
+   "crysta / tidy · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "The build tree clang-tidy reads": {},
+     "clang-tidy": {}
+    }
+   },
+   "crysta / Prepare Linux Python compiler cache": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Prepare the numerical suite dependencies once": {}
+    }
+   },
+   "crysta / python full · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "!cancelled() && needs.plan.result == 'success' && needs.python-full-cache.result == 'success' && github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "Hidden numerical suite with coverage (Python tiers)": {}
+    }
+   },
+   "crysta / avx512 · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "Whether this machine has AVX-512 and is the first": {}
+    }
+   },
+   "crysta / browser observers": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Check the parallel worker observers": {},
+     "Check the scalar and SIMD observers": {
+      "if": [
+       "!cancelled()"
+      ]
+     }
+    }
+   },
+   "crysta / edi verification": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "This run's crysta SDK, the package under test": {},
+     "The SDK this job consumes": {},
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "edi verification against this crysta": {}
+    }
+   },
+   "crysta / cpp full · Linux · cpp": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "Hidden numerical suite (cpp surface)": {
+      "if": [
+       "matrix.check == 'cpp' && !cancelled()"
+      ]
+     }
+    }
+   },
+   "crysta / cpp full · Linux · scalar": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "Scalar fallback (CRYSTA_SLEEF=OFF) -Werror build + parity": {
+      "if": [
+       "matrix.check == 'scalar' && (!cancelled())"
+      ]
+     }
+    }
+   },
+   "crysta / cpp full · Linux · lto": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "LTO correctness (-DCRYSTA_LTO=ON byte-identical build + parity)": {
+      "if": [
+       "matrix.check == 'lto' && (!cancelled())"
+      ]
+     }
+    }
+   },
+   "crysta / cpp full · Linux · seeded": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "Seeded series (slow cadence)": {
+      "if": [
+       "(!cancelled() && matrix.check == 'seeded')"
+      ]
+     }
+    }
+   },
+   "crysta / full · macOS": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.macos"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build C++ extension + CLI": {},
+     "Hidden numerical suite (cpp surface)": {
+      "if": [
+       "matrix.check == 'cpp'"
+      ]
+     },
+     "Hidden numerical suite with coverage (Python tiers)": {
+      "if": [
+       "matrix.shard != '' && !cancelled()"
+      ]
+     },
+     "LTO correctness (-DCRYSTA_LTO=ON byte-identical build + parity)": {
+      "if": [
+       "(!cancelled() && matrix.check == 'lto')"
+      ]
+     }
+    }
+   },
+   "crysta / cppcheck · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "cppcheck": {}
+    }
+   },
+   "crysta / asan · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "ASan + UBSan": {}
+    }
+   },
+   "crysta / asan pool · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "ASan + UBSan": {}
+    }
+   },
+   "crysta / asan · macOS": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "ASan + UBSan": {}
+    }
+   },
+   "crysta / release · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Full Release suite (GCC -O3, every case)": {}
+    }
+   },
+   "crysta / performance · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build the engine under test": {},
+     "A/B performance gate": {}
+    }
+   },
+   "crysta / performance · macOS": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build the engine under test": {},
+     "A/B performance gate": {}
+    }
+   },
+   "crysta / coverage": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "C++ unit coverage, gated at cpp_lines_min (clang -O0 + LLVM)": {},
+     "Build C++ extension + CLI": {
+      "if": [
+       "!cancelled()"
+      ]
+     },
+     "Python surface coverage, gated at python_surface_min (unit tier)": {
+      "if": [
+       "!cancelled()"
+      ]
+     }
+    }
+   },
+   "crysta / wheels · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.wheels"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build the wheels": {}
+    }
+   },
+   "qualification": {
+    "if": [
+     [
+      "!cancelled() && needs.pin.outputs.run == 'true'"
+     ]
+    ],
+    "steps": {
+     "Every archive was built and every job passed": {},
+     "crysta's source, whose lines no later step prints or stores": {},
+     "Every test has one outcome": {},
+     "The archives to publish": {
+      "if": [
+       "inputs.set == 'full'"
+      ]
+     },
+     "Put each archive in its platform's folder": {
+      "if": [
+       "inputs.set == 'full'"
+      ]
+     },
+     "Check and hand on the release's files": {
+      "if": [
+       "inputs.set == 'full'"
+      ]
+     }
+    }
+   },
+   "publish": {
+    "if": [
+     [
+      "inputs.set == 'full' && github.ref == 'refs/heads/main'"
+     ]
+    ],
+    "steps": {
+     "Mint the publisher's token": {},
+     "Publish the release": {}
+    }
+   }
+  },
+  "lint.yml": {
+   "lint": {
+    "if": [
+     []
+    ],
+    "steps": {
+     "The checks themselves": {},
+     "The change": {}
+    }
+   }
+  }
+ },
+ "retired": [],
+ "other_workflows": {
+  "isodistort.yml": "compares with the ISODISTORT service every day; not part of a build",
+  "weekly.yml": "starts the weekly full build"
+ }
+}
