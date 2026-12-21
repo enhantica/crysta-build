@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
-"""What crysta-pin.yml still has to build and test for a crysta commit (edi ADR-0147).
+"""What build.yml still has to build and test for a crysta commit (edi ADR-0147).
 
-python3 tools/ci/crysta_pin.py state --sha SHA --set linux|full [--again]
+python3 recipe/tools/crysta_pin.py state --sha SHA --set linux|full [--again]
     prints `run=` for $GITHUB_OUTPUT. A commit is tested once: a run that finds
     its qualification names the run that made it, and one that finds another run testing the
     commit waits for that run. --again tests it whatever is found.
-python3 tools/ci/crysta_pin.py machine --sha SHA
+python3 recipe/tools/crysta_pin.py machine --sha SHA
     prints `run=true` when this machine has AVX-512 and no earlier job of the run tested it
 
 Archives that are gone or were made by another recipe count as not tested, so the results always
@@ -21,13 +21,15 @@ import sys
 import time
 from pathlib import Path
 
-from crysta_archives import DEADLINE, PAUSE, gh, recipe
+from crysta_recipe import gh, recipe
 from crysta_sdk import COMPILED, NATIVE
 from crysta_sdk_reuse import index_name, newest, trusted
 
 QUALIFIED = 'crysta-qualification-{set}-{sha}'
 TESTING = 'crysta-testing-{set}-{sha}'
 MACHINE = 'crysta-avx512-{sha}'
+DEADLINE = 4 * 3600  # an archive's own build and its queue
+PAUSE = 30
 FLAG = 'avx512f'  # what crysta's own dispatcher asks the CPU for
 
 

@@ -1,6 +1,6 @@
-name: Build crysta
+name: Archives
 
-# The archives of one crysta commit (edi ADR-0083, ADR-0147), called by crysta-pin.yml alone: the SDK of each desktop
+# The archives of one crysta commit (edi ADR-0083, ADR-0147), called by build.yml alone: the SDK of each desktop
 # platform, built and tested here, and the same commit compiled for the browser and with ThreadSanitizer. Every other
 # workflow takes them by commit and recipe (crysta-archives.yml). A job that needs crysta's source fetches it itself
 # with the app's read-only token (.github/actions/crysta-source); none stores or prints it. Each job prints the record
@@ -65,7 +65,7 @@ jobs:
           echo "sha=$SHA" >> "$GITHUB_OUTPUT"
       - id: recipe
         shell: bash
-        run: echo "sha=$(python3 tools/ci/crysta_archives.py recipe)" >> "$GITHUB_OUTPUT"
+        run: echo "sha=$(python3 recipe/tools/crysta_recipe.py)" >> "$GITHUB_OUTPUT"
       - id: build
         name: The requested archives
         shell: bash
@@ -132,7 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           NAME: edi-crysta-sdk-index-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
-        run: python3 tools/ci/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "$NAME" >> "$GITHUB_OUTPUT"
+        run: python3 recipe/tools/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "$NAME" >> "$GITHUB_OUTPUT"
       - id: reuse
         if: steps.earlier.outputs.run != ''
         continue-on-error: true
@@ -286,6 +286,15 @@ jobs:
           path: crysta-sdk-archives
           retention-days: 30
           if-no-files-found: error
+      # The archive edi's pull requests take before the release exists; this attempt built and tested it.
+      - name: Stage the Linux archive
+        if: matrix.platform == 'linux-64'
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-sdk-${{ needs.resolve.outputs.sha }}-linux-64-a${{ github.run_attempt }}
+          path: crysta-sdk-archives/crysta-sdk-${{ needs.resolve.outputs.sha }}-linux-64.tar.gz
+          retention-days: 90
+          if-no-files-found: error
       - name: Index the SDK by its commit and recipe
         uses: ./.github/actions/store
         with:
@@ -348,7 +357,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 tools/ci/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "edi-crysta-sdk-index-$SDK_PLATFORM-$SHA-$RECIPE" >> "$GITHUB_OUTPUT"
+        run: python3 recipe/tools/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "edi-crysta-sdk-index-$SDK_PLATFORM-$SHA-$RECIPE" >> "$GITHUB_OUTPUT"
       - id: reuse
         if: steps.earlier.outputs.run != ''
         continue-on-error: true

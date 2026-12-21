@@ -1,6 +1,6 @@
 name: crysta
 
-# crysta's own checks and tests on one crysta commit (edi ADR-0083), called by crysta-pin.yml alone (ADR-0147). Each job
+# crysta's own checks and tests on one crysta commit (edi ADR-0083), called by build.yml alone (ADR-0147). Each job
 # fetches crysta itself through .github/actions/crysta-source; from then on every script runs under
 # tools/ci/public_log.py, and each crysta command prints only its findings, by file, line and check name
 # (recipe/tools/crysta_findings.py). Nothing a job stores holds the source (.github/actions/store).
@@ -582,7 +582,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 recipe/tools/crysta_pin.py machine --sha "$CRYSTA_SHA" >> "$GITHUB_OUTPUT"
+        run: PYTHONPATH=tools/ci python3 recipe/tools/crysta_pin.py machine --sha "$CRYSTA_SHA" >> "$GITHUB_OUTPUT"
       - name: crysta's source, whose lines no later step prints or stores
         if: steps.machine.outputs.run == 'true'
         uses: ./.github/actions/crysta-source

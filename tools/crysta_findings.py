@@ -326,7 +326,9 @@ def known_findings(kind: str, found: list[str]) -> dict:
     """The findings crysta-known-reds.toml lists for this check on this runner."""
     if kind not in LISTABLE:
         return {}
-    import known_reds  # noqa: PLC0415 - a sibling module that needs Python 3.11's tomllib
+    # edi's shared tools; this repository is checked out in a folder of edi's checkout.
+    sys.path.append(str(Path(__file__).resolve().parents[2] / 'tools/ci'))
+    import known_reds  # noqa: PLC0415 - it needs Python 3.11's tomllib
 
     listed = known_reds.listed_findings(kind, KNOWN_REDS)
     return {line: listed[line] for line in found if line in listed}
