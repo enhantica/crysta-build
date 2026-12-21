@@ -1,0 +1,28 @@
+# Checks a change of the recipe before it can reach main. It has no environment, so no key can reach it.
+name: Lint
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: ['recipe/**']
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    name: lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # The commits themselves, not GitHub's merge of them, with every parent.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The checks themselves
+        run: python3 -m unittest discover -s tools -p 'test_*.py'
+      - name: The change
+        run: python3 tools/check_recipe.py --base origin/main
