@@ -1,11 +1,12 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Publish a crysta commit's archives as the release `build-<commit>`, once and complete.
 
-    python3 recipe/tools/publish.py --sha SHA --archives DIR --qualification FILE
+    python3 recipe/tools/publish.py --sha SHA --archives DIR --qualification FILE --subject LINE
 
 DIR/<platform> holds each platform's archive, its checksum and its record. The files are attached
 to a draft, read back from GitHub by digest, and only then published; from then on GitHub lets
 nobody change them. A draft names the run that made it, and is removed only once that run ended.
+build.json says what was built, from the pin job's line, so a reader needs no log, which expires.
 """
 
 from __future__ import annotations
@@ -20,6 +21,10 @@ import sys
 from pathlib import Path
 
 PLATFORMS = ('linux-64', 'osx-arm64', 'win-64', 'wasm32', 'linux-64-tsan')
+SUBJECT = re.compile(
+    r'crysta-ci pin sha=(\w+) tree=(\w+) set=(\S+) source=(\d+) producer=(\d+) recipe=(\w+) '
+    r'edi=(\w+) run=(\d+)/(\d+)'
+)
 MADE = re.compile(r'^Made by run (\d+), attempt (\d+)\.$', re.MULTILINE)
 
 
@@ -55,6 +60,23 @@ def files(sha: str, archives: Path, qualification: Path) -> dict[str, Path]:
         if said != f'{digest(found[name])}  {name}\n':
             raise SystemExit(f'publish: the checksum of {platform} names another archive')
     return found
+
+
+def built(line: str, sha: str, recipe: str, run: str, attempt: str, out: Path) -> Path:
+    """build.json: the pin job's line as data, for this commit, recipe and run, and this attempt."""
+    found = SUBJECT.fullmatch(line.strip())
+    if not found:
+        raise SystemExit('publish: the pin job named no build subject')
+    keys = ('crysta', 'tree', 'set', 'source', 'producer', 'recipe', 'edi', 'run', 'pin_attempt')
+    record = dict(zip(keys, found.groups(), strict=True))
+    said = (record['crysta'], record['set'], record['recipe'], record['run'])
+    if said != (sha, 'full', recipe, run):
+        raise SystemExit('publish: the pin job built another commit, set, recipe or run')
+    for key in ('source', 'producer', 'run', 'pin_attempt'):
+        record[key] = int(record[key])
+    record['attempt'] = int(attempt)  # the attempt that publishes
+    out.write_text(json.dumps(record, sort_keys=True) + '\n', encoding='utf-8')
+    return out
 
 
 def releases(repo: str, tag: str) -> list[dict]:
@@ -122,11 +144,15 @@ def main() -> int:
     parser.add_argument('--sha', required=True)
     parser.add_argument('--archives', required=True, type=Path)
     parser.add_argument('--qualification', required=True, type=Path)
+    parser.add_argument('--subject', required=True)
     args = parser.parse_args()
     env = os.environ
     names = ('GITHUB_REPOSITORY', 'GITHUB_SHA', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')
     repo, recipe, run, attempt = (env[name] for name in names)
     found = files(args.sha, args.archives, args.qualification)
+    found['build.json'] = built(
+        args.subject, args.sha, recipe, run, attempt, args.archives / 'build.json'
+    )
     print(f'publish: {publish(repo, args.sha, found, recipe, run, attempt)}')
     return 0
 

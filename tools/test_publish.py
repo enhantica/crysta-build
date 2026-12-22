@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -131,13 +132,57 @@ class Publish(unittest.TestCase):
             self.qualification.write_text(json.dumps({'commit': 'b' * 40}))
 
         def uncovered():
-            self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': {'covered': False}}))
+            self.qualification.write_text(
+                json.dumps({'commit': SHA, 'avx512': {'covered': False}})
+            )
 
         for change in (uncovered, another, altered, missing):
             change()
             with self.assertRaises(SystemExit):
                 publish.files(SHA, self.root, self.qualification)
             self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': {'covered': True}}))
+
+
+class Built(unittest.TestCase):
+    """build.json carries what the pin job logged, so a reader needs no log."""
+
+    def line(self, **change):
+        flow = (Path(__file__).resolve().parents[1] / '.github/workflows/build.yml').read_text()
+        parts = re.findall(r'line="(?:\$line )?([^"]*)"', flow)  # the pin job's two assignments
+        env = {
+            'SHA': SHA,
+            'tree': 'e' * 40,
+            'SET': 'full',
+            'source': '5',
+            'GITHUB_REPOSITORY_ID': '6',
+        }
+        env |= {'GITHUB_SHA': 'recipe', 'EDI_SHA': 'd' * 40, 'GITHUB_RUN_ID': '7'}
+        env |= {'GITHUB_RUN_ATTEMPT': '1'} | change
+        return re.sub(r'\$(\w+)', lambda m: env[m[1]], ' '.join(parts))
+
+    def test_records_the_pin_jobs_line_and_the_publishing_attempt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = publish.built(self.line(), SHA, 'recipe', '7', '2', Path(folder) / 'build.json')
+            record = json.loads(out.read_text())
+        self.assertEqual(
+            record,
+            {'crysta': SHA, 'tree': 'e' * 40, 'set': 'full', 'source': 5, 'producer': 6}
+            | {'recipe': 'recipe', 'edi': 'd' * 40, 'run': 7, 'pin_attempt': 1, 'attempt': 2},
+        )
+
+    def test_refuses_another_commit_set_recipe_or_run(self):
+        for change in (
+            {'SHA': 'b' * 40},
+            {'SET': 'linux'},
+            {'GITHUB_SHA': 'x'},
+            {'GITHUB_RUN_ID': '8'},
+        ):
+            with tempfile.TemporaryDirectory() as folder, self.assertRaises(SystemExit):
+                publish.built(
+                    self.line(**change), SHA, 'recipe', '7', '1', Path(folder) / 'b.json'
+                )
+        with tempfile.TemporaryDirectory() as folder, self.assertRaises(SystemExit):
+            publish.built('', SHA, 'recipe', '7', '1', Path(folder) / 'b.json')
 
 
 if __name__ == '__main__':

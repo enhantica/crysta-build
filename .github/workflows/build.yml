@@ -45,6 +45,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       run: ${{ steps.state.outputs.run }}
+      subject: ${{ steps.subject.outputs.line }}
     env:
       SHA: ${{ inputs.crysta-sha }}
       EDI_SHA: ${{ inputs.edi-sha }}
@@ -97,6 +98,7 @@ jobs:
           repositories: ${{ env.CRYSTA_SOURCE }}
           permission-contents: read
       - name: Name both repositories and the commit
+        id: subject
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           TOKEN: ${{ steps.token.outputs.token }}
@@ -104,8 +106,10 @@ jobs:
           python3 tools/ci/crysta_fetch.py --prove-source
           tree=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$CRYSTA_SOURCE/git/commits/$SHA" --jq .tree.sha)
           source=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$CRYSTA_SOURCE" --jq .id)
-          echo "crysta-ci pin sha=$SHA tree=$tree set=$SET source=$source producer=$GITHUB_REPOSITORY_ID" \
-            "recipe=$GITHUB_SHA edi=$EDI_SHA run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          line="crysta-ci pin sha=$SHA tree=$tree set=$SET source=$source producer=$GITHUB_REPOSITORY_ID"
+          line="$line recipe=$GITHUB_SHA edi=$EDI_SHA run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          echo "$line"
+          echo "line=$line" >> "$GITHUB_OUTPUT"
       - name: Whether the commit is still to build and test
         id: state
         env:
@@ -226,7 +230,7 @@ jobs:
 
   # It holds the publisher's key and never the source: it only attaches what the qualification checked.
   publish:
-    needs: qualification
+    needs: [pin, qualification]
     if: inputs.set == 'full' && github.ref == 'refs/heads/main'
     name: publish
     environment: release
@@ -256,4 +260,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           SHA: ${{ inputs.crysta-sha }}
-        run: python3 recipe/tools/publish.py --sha "$SHA" --archives release --qualification release/qualification.json
+          SUBJECT: ${{ needs.pin.outputs.subject }}
+        run: |
+          python3 recipe/tools/publish.py --sha "$SHA" --archives release \
+            --qualification release/qualification.json --subject "$SUBJECT"
