@@ -28,8 +28,8 @@ SOURCE = './.github/actions/crysta-source'
 STORE = './.github/actions/store'
 # Which environment holds each key.
 KEYS = {'CRYSTA_SOURCE_KEY': 'crysta-source', 'CRYSTA_PUBLISHER_KEY': 'release'}
-# Not keys: GitHub's own token, and the password the failing ISODISTORT cases are stored under.
-OTHER = {'GITHUB_TOKEN', 'ISODISTORT_FIXTURE_KEY'}
+# Not a key: GitHub's own token.
+OTHER = {'GITHUB_TOKEN'}
 SECRET = re.compile(r'\bsecrets\b(?:\s*\.\s*(\w+))?')
 SAVES = re.compile(r'actions/cache(/save)?@')
 
