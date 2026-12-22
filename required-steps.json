@@ -693,7 +693,6 @@
  },
  "retired": [],
  "other_workflows": {
-  "isodistort.yml": "compares with the ISODISTORT service every day; not part of a build",
-  "weekly.yml": "starts the weekly full build"
+  "isodistort.yml": "compares with the ISODISTORT service every day; not part of a build"
  }
 }
