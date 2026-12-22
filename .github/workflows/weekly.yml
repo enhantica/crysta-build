@@ -1,5 +1,6 @@
-# Tests the crysta commit edi's dev pins once a week. Its release exists already, so nothing is published. It is a file
-# of its own so that it can be switched off without stopping the builds.
+# Asks once a week for the full set of the crysta commit edi's dev pins, through build.yml's own checks: a commit
+# that is published or being built is left alone. It is a file of its own so that it can be switched off without
+# stopping the builds.
 name: Weekly
 
 on:
@@ -26,4 +27,4 @@ jobs:
             sed -nE 's/^CRYSTA_COMMIT *= *"([0-9a-f]{40})" *$/\1/p')
           [[ "$crysta" =~ ^[0-9a-f]{40}$ ]] || { echo "edi $edi pins no single crysta commit" >&2; exit 1; }
           gh workflow run build.yml -R "$GITHUB_REPOSITORY" --ref main \
-            -f crysta-sha="$crysta" -f edi-sha="$edi" -f set=full -f again=true
+            -f crysta-sha="$crysta" -f edi-sha="$edi" -f set=full

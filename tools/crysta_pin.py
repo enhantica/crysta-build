@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """What build.yml still has to build and test for a crysta commit (edi ADR-0147).
 
-python3 recipe/tools/crysta_pin.py state --sha SHA --set linux|full [--again]
+python3 recipe/tools/crysta_pin.py state --sha SHA --set linux|full
     prints `run=` for $GITHUB_OUTPUT. A commit is tested once: a run that finds
     its qualification names the run that made it, and one that finds another run testing the
     commit waits for that run. A published release answers for both sets, and `full` ends at once
-    when another `full` run is at work on the commit. --again tests it whatever is found.
+    when another `full` run is at work on the commit. Nothing skips these checks.
 python3 recipe/tools/crysta_pin.py machine --sha SHA
     prints `run=true` when this machine has AVX-512 and no earlier job of the run tested it
 
@@ -76,16 +76,16 @@ def published(repo: str, sha: str) -> bool:
     return False
 
 
-def state(repo: str, sha: str, asked: str, *, again: bool) -> str:
+def state(repo: str, sha: str, asked: str) -> str:
     """Whether this run builds and tests the commit: `true` or `false`."""
-    if not again and published(repo, sha):
+    if published(repo, sha):
         return 'false'
     platforms = ('linux-64',) if asked == 'linux' else (*NATIVE, *COMPILED)
     own, started = int(os.environ['GITHUB_RUN_ID']), time.monotonic()
     while True:
         # Another run is read first: one that ends between the two reads has stored its result.
-        other = None if again else testing(repo, sha, asked, own)
-        done = None if again else of(repo, QUALIFIED, sha, asked)
+        other = testing(repo, sha, asked, own)
+        done = of(repo, QUALIFIED, sha, asked)
         if done or not other or time.monotonic() - started > DEADLINE:
             break
         print(f'crysta-pin: run {other} is testing crysta {sha}', file=sys.stderr)
@@ -124,7 +124,6 @@ def main() -> int:
     sub = parser.add_subparsers(dest='command', required=True)
     asked = sub.add_parser('state')
     asked.add_argument('--set', choices=('linux', 'full'), required=True)
-    asked.add_argument('--again', action='store_true')
     for command in (asked, sub.add_parser('machine')):
         command.add_argument('--sha', required=True)
     args = parser.parse_args()
@@ -132,7 +131,7 @@ def main() -> int:
     if args.command == 'machine':
         print(f'run={str(machine(repo, args.sha)).lower()}')
         return 0
-    print(f'run={state(repo, args.sha, args.set, again=args.again)}')
+    print(f'run={state(repo, args.sha, args.set)}')
     return 0
 
 

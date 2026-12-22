@@ -33,7 +33,7 @@ SEALED = [{'draft': False, 'immutable': True}]
 
 
 class State(unittest.TestCase):
-    def ask(self, asked, *, out=((),), done=None, other=(None,), stored=True, again=False):
+    def ask(self, asked, *, out=((),), done=None, other=(None,), stored=True):
         """`out` and `other` are what GitHub says at each look."""
         with (
             mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '7'}),
@@ -44,7 +44,7 @@ class State(unittest.TestCase):
             mock.patch.object(crysta_pin, 'trusted', return_value=(stored, None)),
             mock.patch.object(crysta_pin.time, 'sleep') as slept,
         ):
-            return crysta_pin.state('o/r', SHA, asked, again=again), slept.call_count
+            return crysta_pin.state('o/r', SHA, asked), slept.call_count
 
     def test_a_new_commit_is_built(self):
         for asked in ('linux', 'full'):
@@ -53,9 +53,6 @@ class State(unittest.TestCase):
     def test_a_published_commit_is_not_built_again(self):
         for asked in ('linux', 'full'):
             self.assertEqual(self.ask(asked, out=(SEALED,)), ('false', 0))
-
-    def test_again_builds_a_published_commit(self):
-        self.assertEqual(self.ask('full', out=(SEALED,), again=True), ('true', 0))
 
     def test_a_draft_is_not_a_release(self):
         self.assertEqual(self.ask('full', out=([{'draft': True}],)), ('true', 0))

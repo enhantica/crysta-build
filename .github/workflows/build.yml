@@ -21,10 +21,6 @@ on:
         type: choice
         options: [linux, full]
         default: linux
-      again:
-        description: Test it even when it has passed before
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -105,10 +101,8 @@ jobs:
         id: state
         env:
           PYTHONPATH: tools/ci
-          AGAIN: ${{ inputs.again && '--again' || '' }}
         run: |
-          # shellcheck disable=SC2086
-          python3 recipe/tools/crysta_pin.py state --sha "$SHA" --set "$SET" $AGAIN >> "$GITHUB_OUTPUT"
+          python3 recipe/tools/crysta_pin.py state --sha "$SHA" --set "$SET" >> "$GITHUB_OUTPUT"
           echo "$SHA" > testing.txt
       - name: Say that this run tests the commit
         if: steps.state.outputs.run == 'true'
