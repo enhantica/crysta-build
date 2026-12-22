@@ -75,6 +75,7 @@
      ]
     ],
     "steps": {
+     "Refuse a recipe commit other than the one asked for": {},
      "Refuse an edi commit that is on neither dev nor main": {},
      "Refuse edi tools that do not read the source's name": {},
      "Mint a crysta read token": {},

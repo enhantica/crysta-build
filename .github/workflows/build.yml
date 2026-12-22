@@ -16,6 +16,10 @@ on:
         description: The edi commit whose shared tools are used, on edi's dev or main
         type: string
         required: true
+      recipe-sha:
+        description: This repository's main commit the request was checked against
+        type: string
+        required: true
       set:
         description: What to build and test
         type: choice
@@ -44,9 +48,14 @@ jobs:
     env:
       SHA: ${{ inputs.crysta-sha }}
       EDI_SHA: ${{ inputs.edi-sha }}
+      RECIPE_SHA: ${{ inputs.recipe-sha }}
       SET: ${{ inputs.set }}
       GH_TOKEN: ${{ github.token }}
     steps:
+      # The request was checked against one recipe commit: a run of any other would build another key.
+      - name: Refuse a recipe commit other than the one asked for
+        run: |
+          [ "$GITHUB_SHA" = "$RECIPE_SHA" ] || { echo "the run is at $GITHUB_SHA, not the asked $RECIPE_SHA" >&2; exit 1; }
       # Before any key is read: the tools that will run beside the source come from a merged edi commit.
       - name: Refuse an edi commit that is on neither dev nor main
         run: |
