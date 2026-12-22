@@ -38,8 +38,11 @@ def digest(path: Path) -> str:
 def files(sha: str, archives: Path, qualification: Path) -> dict[str, Path]:
     """The release's files by name, or a refusal: all five platforms, each as its checksum says."""
     found = {'qualification.json': qualification}
-    if json.loads(qualification.read_text(encoding='utf-8')).get('commit') != sha:
+    record = json.loads(qualification.read_text(encoding='utf-8'))
+    if record.get('commit') != sha:
         raise SystemExit("publish: the qualification is another commit's")
+    if (record.get('avx512') or {}).get('covered') is not True:
+        raise SystemExit('publish: the qualification does not cover the AVX-512 tests')
     for platform in PLATFORMS:
         name = f'crysta-sdk-{sha}-{platform}.tar.gz'
         three = (name, f'{name}.sha256', f'crysta-sdk-{platform}.json')

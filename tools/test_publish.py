@@ -76,7 +76,7 @@ class Publish(unittest.TestCase):
             (at / f'{name}.sha256').write_text(f'{said}  {name}\n')
             (at / f'crysta-sdk-{platform}.json').write_text('{}')
         self.qualification = self.root / 'qualification.json'
-        self.qualification.write_text(json.dumps({'commit': SHA}))
+        self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': {'covered': True}}))
 
     def run_with(self, github):
         found = publish.files(SHA, self.root, self.qualification)
@@ -114,6 +114,12 @@ class Publish(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.run_with(GitHub(immutable=False))
 
+    def test_refuses_an_uncovered_avx512_qualification(self):
+        for avx in ({'covered': False}, {}, None):
+            self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': avx}))
+            with self.assertRaisesRegex(SystemExit, 'AVX-512'):
+                publish.files(SHA, self.root, self.qualification)
+
     def test_refuses_incomplete_or_wrong_files(self):
         def missing():
             next((self.root / 'win-64').glob('*.gz')).unlink()
@@ -124,11 +130,14 @@ class Publish(unittest.TestCase):
         def another():
             self.qualification.write_text(json.dumps({'commit': 'b' * 40}))
 
-        for change in (another, altered, missing):
+        def uncovered():
+            self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': {'covered': False}}))
+
+        for change in (uncovered, another, altered, missing):
             change()
             with self.assertRaises(SystemExit):
                 publish.files(SHA, self.root, self.qualification)
-            self.qualification.write_text(json.dumps({'commit': SHA}))
+            self.qualification.write_text(json.dumps({'commit': SHA, 'avx512': {'covered': True}}))
 
 
 if __name__ == '__main__':
