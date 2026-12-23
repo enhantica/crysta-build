@@ -213,6 +213,12 @@ jobs:
           cd "$RUNNER_TEMP/crysta"
           python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/symop_shift_bound.log" -- \
             python3 tools/checks/symop_shift_bound.py
+      - name: C++ that every compiler accepts
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/cpp_portability.log" -- \
+            python3 tools/checks/cpp_portability.py
       - name: MAGNDATA examples carry their terms
         if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
         run: |
@@ -385,6 +391,72 @@ jobs:
           cd "$RUNNER_TEMP/crysta"
           python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run clang-tidy "$RUNNER_TEMP/findings/tidy.log" -- \
             pixi run -e lint python "$GITHUB_WORKSPACE/recipe/tools/crysta_tidy_part.py" 1/1 .
+
+  # The files changed since the crysta commit edi pins compile with Clang and libc++, and with MSVC (edi ADR-0153).
+  portable:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: compile · ${{ matrix.platform }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+          - platform: Windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150  # new; no green run yet
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - name: Enable long paths on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.longpaths true
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: Set up the Windows compiler
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          toolset: '14.44'
+      # What edi took last is the commit to compare with. The commit itself, or none, compiles every source.
+      - name: The crysta commit edi pins
+        id: base
+        shell: bash
+        run: |
+          sha=$(python3 tools/ci/crysta_sdk.py pins pixi.toml)
+          echo "the change from crysta $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - *source
+      - *subject
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: portable
+          cache: false
+          install: false
+      - name: Install crysta's compilers
+        run: |
+          python3 recipe/tools/crysta_findings.py run quiet "$RUNNER_TEMP/findings/install-portable.log" -- \
+            pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e portable --frozen
+      - name: Compile the changed C++
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          python3 recipe/tools/crysta_findings.py --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/portable.log" -- \
+            pixi run --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e portable --frozen \
+            python "$GITHUB_WORKSPACE/tools/ci/portable_compile.py" --project crysta --base "$BASE" \
+            --root "$RUNNER_TEMP/crysta" --work "$RUNNER_TEMP/crysta/build/portable"
 
   python-full-cache:
     name: Prepare Linux Python compiler cache

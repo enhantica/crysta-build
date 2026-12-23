@@ -9,6 +9,8 @@
     "crysta / plan",
     "crysta / checks · Linux",
     "crysta / tidy · Linux",
+    "crysta / compile · Linux",
+    "crysta / compile · Windows",
     "crysta / Prepare Linux Python compiler cache",
     "crysta / python full · Linux",
     "crysta / avx512 · Linux",
@@ -37,6 +39,8 @@
     "crysta / checks · Linux",
     "crysta / checks · macOS",
     "crysta / tidy · Linux",
+    "crysta / compile · Linux",
+    "crysta / compile · Windows",
     "crysta / Prepare Linux Python compiler cache",
     "crysta / python full · Linux",
     "crysta / avx512 · Linux",
@@ -191,6 +195,11 @@
        "(!cancelled() && matrix.platform == 'Linux')"
       ]
      },
+     "C++ that every compiler accepts": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
      "MAGNDATA examples carry their terms": {
       "if": [
        "(!cancelled() && matrix.platform == 'Linux')"
@@ -339,6 +348,32 @@
      "The crysta commit under test": {},
      "The build tree clang-tidy reads": {},
      "clang-tidy": {}
+    }
+   },
+   "crysta / compile · Linux": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Compile the changed C++": {}
+    }
+   },
+   "crysta / compile · Windows": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Compile the changed C++": {}
     }
    },
    "crysta / Prepare Linux Python compiler cache": {
