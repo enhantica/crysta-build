@@ -46,6 +46,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       python_full: ${{ steps.plan.outputs.python_full }}
+      python_nightly: ${{ steps.plan.outputs.python_nightly }}
       macos_full: ${{ steps.plan.outputs.macos_full }}
     steps:
       - uses: actions/checkout@v5
@@ -63,7 +64,8 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "crysta-sha must be a full 40-hex commit, not '$SHA'" >&2; exit 1; }
-          echo "python_full=$(python3 tools/ci/ci_shard.py crysta Linux nightly others)" >> "$GITHUB_OUTPUT"
+          echo "python_full=$(python3 tools/ci/ci_shard.py crysta Linux others)" >> "$GITHUB_OUTPUT"
+          echo "python_nightly=$(python3 tools/ci/ci_shard.py crysta Linux nightly)" >> "$GITHUB_OUTPUT"
           python=$(python3 tools/ci/ci_shard.py crysta macOS others)
           echo "macos_full=[${python:1:${#python}-2},{\"check\":\"cpp\"},{\"check\":\"lto\"}]" >> "$GITHUB_OUTPUT"
 
@@ -510,11 +512,15 @@ jobs:
             pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --frozen
       - name: Prepare the numerical suite dependencies once
         env:
-          CRYSTA_PYTEST_GROUP: nightly
+          # Without the observers, which python-observers-cache builds.
+          CRYSTA_PYTEST_GROUP: '!nightly'
         run: |
           cd "$RUNNER_TEMP/crysta"
           python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_tasks.py" --root "$PWD" --findings "$RUNNER_TEMP/findings" \
             --dependencies-only cpp-ci suite-coverage
+          # The one program that crysta's SIMD check builds from the C++ tests' own tree.
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$PWD" run check "$RUNNER_TEMP/findings/diagnostic.log" -- \
+            pixi run --as-is -e cpp-ci cmake --build build/tests --target crysta_jvd_public_diagnostic -j "$CMAKE_BUILD_PARALLEL_LEVEL"
       - name: Name this attempt's cache artifact
         id: cache-artifact
         run: echo "name=crysta-python-full-cache-$CRYSTA_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
@@ -528,24 +534,31 @@ jobs:
           retention-days: 7
           if-no-files-found: error
           compression-level: '0'
-  python-full:
-    timeout-minutes: 60
-    needs: [plan, python-full-cache]
+
+  # The observers that only the nightly and AVX-512 tests read, beside the C++ tests they share no object with. The two
+  # parts differ in their compiler options (OpenMP and SLEEF), so neither compiles what the other does.
+  python-observers-cache:
+    name: Prepare Linux Python observers · ${{ matrix.part }}
+    timeout-minutes: 90  # new; no green run yet
+    needs: plan
     if: >-
-      ${{ !cancelled() && needs.plan.result == 'success' &&
-          needs.python-full-cache.result == 'success' &&
-          github.ref == 'refs/heads/main' &&
-          inputs.linux }}
-    name: python full · Linux · ${{ matrix.group }} ${{ matrix.shard }}
+      github.ref == 'refs/heads/main' &&
+      inputs.linux
     environment: crysta-source
     strategy:
       fail-fast: false
-      # Only the files of crysta's nightly group read the web observers and the SIMD witness, whose
-      # builds take minutes of each part, so the parts of the other files skip them.
       matrix:
-        include: ${{ fromJSON(needs.plan.outputs.python_full) }}
-    # Ubuntu 22.04, as crysta's own runners: its byte pins were taken with that release's C library.
+        include:
+          - part: threads
+          - part: simd
     runs-on: ubuntu-22.04
+    concurrency:
+      group: crysta-python-observers-${{ matrix.part }}-ubuntu22-${{ inputs.crysta-sha }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      threads: ${{ steps.cache-artifact.outputs.threads }}
+      simd: ${{ steps.cache-artifact.outputs.simd }}
     defaults:
       run:
         shell: python3 tools/ci/public_log.py {0}
@@ -561,10 +574,96 @@ jobs:
       - *pixi-cpp
       - *ccache-env
       - *python-full-cache-root
+      # Without crysta itself: an observer is built from its own copy of the source.
+      - name: Install the compiler environment without crysta
+        run: |
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/install-cache.log" -- \
+            pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --frozen --skip crysta
+      # crysta's own builders, with the outputs of its web-parallel-observers and web-simd-witness tasks. Those tasks
+      # still run in every part that reads the observers, and find these objects.
+      - name: Build the observers once
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          build() {
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$PWD" run check "$RUNNER_TEMP/findings/$1.log" -- \
+              pixi run --as-is -e cpp-ci python "${@:2}"
+          }
+          if [ "$PART" = threads ]; then
+            for mode in serial threaded serial-dispatch range-overrun; do
+              build "threads-$mode" tests/fixtures/web_parallel/build.py "$mode"
+            done
+          else
+            build threads-openmp tests/fixtures/web_parallel/build.py openmp
+            build simd-enabled -m tests.fixtures.web_simd.build enabled --output build/web-simd/native
+            build simd-scalar -m tests.fixtures.web_simd.build scalar --output build/web-simd/native-scalar
+            build simd-fallback -m tests.fixtures.web_simd.build fallback --output build/web-simd/native-fallback
+          fi
+      - name: Name this attempt's cache artifact
+        id: cache-artifact
+        env:
+          PART: ${{ matrix.part }}
+        run: echo "$PART=crysta-python-observers-$PART-$CRYSTA_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Keep the observers' compiler objects for the shards
+        uses: ./.github/actions/store
+        with:
+          ccache: *python-full-cache-check
+          path: ${{ runner.temp }}/crysta-ccache
+          artifact: ${{ steps.cache-artifact.outputs[matrix.part] }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: '0'
+
+  python-full:
+    timeout-minutes: 60
+    needs: [plan, python-full-cache]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+          needs.python-full-cache.result == 'success' &&
+          github.ref == 'refs/heads/main' &&
+          inputs.linux }}
+    name: python full · Linux · ${{ matrix.group }} ${{ matrix.shard }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      # Only the files of crysta's nightly group read the web observers and the SIMD witness, so these parts neither
+      # build them nor wait for them.
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.python_full) }}
+    # Ubuntu 22.04, as crysta's own runners: its byte pins were taken with that release's C library.
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env: *python-full-env
+    steps: &python-full-steps
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *python-full-python
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *python-full-cache-root
       - name: Download this run's prepared Python compiler cache
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.python-full-cache.outputs.artifact }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - name: Download this run's prepared thread observers
+        if: matrix.group == 'nightly'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-observers-cache.outputs.threads }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - name: Download this run's prepared SIMD observers
+        if: matrix.group == 'nightly'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-observers-cache.outputs.simd }}
           path: ${{ runner.temp }}/crysta-ccache
       - &install-cpp
         name: Install crysta's environments
@@ -621,11 +720,34 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # The nightly parts, with the same steps, wait for the observers too.
+  python-full-nightly:
+    timeout-minutes: 60
+    needs: [plan, python-full-cache, python-observers-cache]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+          needs.python-full-cache.result == 'success' &&
+          needs.python-observers-cache.result == 'success' &&
+          github.ref == 'refs/heads/main' &&
+          inputs.linux }}
+    name: python full · Linux · ${{ matrix.group }} ${{ matrix.shard }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.python_nightly) }}
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env: *python-full-env
+    steps: *python-full-steps
+
   # The tests that need AVX-512, whole, on the first of six machines that has it. The qualification names them when none
   # does, and a release at that commit is then refused.
   avx512:
     timeout-minutes: 60
-    needs: [plan, python-full-cache]
+    needs: [plan, python-full-cache, python-observers-cache]
     if: github.ref == 'refs/heads/main' && inputs.linux
     name: avx512 · Linux · ${{ matrix.try }}/6
     environment: crysta-source
@@ -699,6 +821,18 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: ${{ needs.python-full-cache.outputs.artifact }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - name: Download this run's prepared thread observers
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-observers-cache.outputs.threads }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - name: Download this run's prepared SIMD observers
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-observers-cache.outputs.simd }}
           path: ${{ runner.temp }}/crysta-ccache
       - name: Install crysta's environments
         if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'

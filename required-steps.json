@@ -12,6 +12,8 @@
     "crysta / compile · Linux",
     "crysta / compile · Windows",
     "crysta / Prepare Linux Python compiler cache",
+    "crysta / Prepare Linux Python observers · threads",
+    "crysta / Prepare Linux Python observers · simd",
     "crysta / python full · Linux",
     "crysta / avx512 · Linux",
     "crysta / browser observers",
@@ -43,6 +45,8 @@
     "crysta / compile · Linux",
     "crysta / compile · Windows",
     "crysta / Prepare Linux Python compiler cache",
+    "crysta / Prepare Linux Python observers · threads",
+    "crysta / Prepare Linux Python observers · simd",
     "crysta / python full · Linux",
     "crysta / avx512 · Linux",
     "crysta / browser observers",
@@ -409,11 +413,41 @@
      "Prepare the numerical suite dependencies once": {}
     }
    },
+   "crysta / Prepare Linux Python observers · threads": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build the observers once": {}
+    }
+   },
+   "crysta / Prepare Linux Python observers · simd": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main' && inputs.linux"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
+     "Build the observers once": {}
+    }
+   },
    "crysta / python full · Linux": {
     "if": [
      [
       "needs.pin.outputs.run == 'true'",
       "!cancelled() && needs.plan.result == 'success' && needs.python-full-cache.result == 'success' && github.ref == 'refs/heads/main' && inputs.linux"
+     ],
+     [
+      "needs.pin.outputs.run == 'true'",
+      "!cancelled() && needs.plan.result == 'success' && needs.python-full-cache.result == 'success' && needs.python-observers-cache.result == 'success' && github.ref == 'refs/heads/main' && inputs.linux"
      ]
     ],
     "steps": {
