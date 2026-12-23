@@ -1,0 +1,410 @@
+name: Archives
+
+# The archives of one crysta commit (edi ADR-0083, ADR-0147), called by build.yml alone: the SDK of each desktop
+# platform, built and tested here, and the same commit compiled for the browser and with ThreadSanitizer. Every other
+# workflow takes them by commit and recipe (crysta-archives.yml). A job that needs crysta's source fetches it itself
+# with the app's read-only token (.github/actions/crysta-source); none stores or prints it. Each job prints the record
+# of the build it hands on (tools/ci/crysta_sdk_record.py).
+
+on:
+  workflow_call:
+    inputs:
+      crysta-sha:
+        description: The full crysta commit to build
+        required: true
+        type: string
+      edi-sha:
+        description: The edi commit whose shared tools the jobs use, 40 hex
+        required: true
+        type: string
+      linux-only:
+        description: A pull request that offers a pin, which needs the Linux SDK alone
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  # The private source repository's name, so a rename changes no workflow (ADR-0148).
+  CRYSTA_SOURCE: ${{ vars.CRYSTA_SOURCE }}
+
+jobs:
+  # On Linux, before any platform runner is asked for: the commit, the recipe and the archives to build.
+  resolve:
+    timeout-minutes: 3
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    environment: crysta-source
+    outputs:
+      sha: ${{ steps.pin.outputs.sha }}
+      recipe: ${{ steps.recipe.outputs.sha }}
+      build: ${{ steps.build.outputs.build }}
+      compile: ${{ steps.build.outputs.compile }}
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - id: pin
+        name: The crysta commit asked for
+        shell: bash
+        env:
+          SHA: ${{ inputs.crysta-sha }}
+        run: |
+          if [[ ! "$SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "crysta-sha is not a full commit id" >&2
+            exit 1
+          fi
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - id: recipe
+        shell: bash
+        run: echo "sha=$(python3 recipe/tools/crysta_recipe.py)" >> "$GITHUB_OUTPUT"
+      - id: build
+        name: The requested archives
+        shell: bash
+        env:
+          LINUX_ONLY: ${{ inputs.linux-only }}
+        run: |
+          linux='{"platform":"linux-64","runner":"ubuntu-24.04"}'
+          if [ "$LINUX_ONLY" = true ]; then
+            { echo "build=[$linux]"; echo 'compile=[]'; } >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo "build=[$linux,{\"platform\":\"osx-arm64\",\"runner\":\"macos-15\"},{\"platform\":\"win-64\",\"runner\":\"windows-2022\"}]"
+              echo 'compile=["wasm32","linux-64-tsan"]'
+            } >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    timeout-minutes: ${{ matrix.platform == 'osx-arm64' && 297 || matrix.platform == 'win-64' && 115 || 74 }}
+    needs: resolve
+    name: crysta SDK · ${{ matrix.platform }}
+    if: github.ref == 'refs/heads/main'
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.resolve.outputs.build) }}
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      actions: read  # an SDK an earlier run built is read from its artifacts
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    concurrency:
+      group: crysta-sdk-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - name: Enable long paths on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.longpaths true
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/
+            !/docs/
+            !/website/
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: Set up the Windows compiler
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          toolset: '14.44'
+      - id: earlier
+        name: The SDK an earlier run built
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NAME: edi-crysta-sdk-index-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
+        run: python3 recipe/tools/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "$NAME" >> "$GITHUB_OUTPUT"
+      - id: reuse
+        if: steps.earlier.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: edi-crysta-sdk-${{ matrix.platform }}
+          path: ${{ runner.temp }}/earlier-sdk
+          run-id: ${{ steps.earlier.outputs.run }}
+          github-token: ${{ github.token }}
+      - id: have
+        name: Verify the previous SDK or prepare to build
+        shell: bash
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          RECIPE: ${{ needs.resolve.outputs.recipe }}
+          SDK_PLATFORM: ${{ matrix.platform }}
+          DOWNLOADED: ${{ steps.reuse.outcome == 'success' }}
+          PRODUCER: ${{ steps.earlier.outputs.producer }}
+        run: |
+          set -euo pipefail
+          if [ "$DOWNLOADED" = true ] && python3 tools/ci/crysta_sdk_record.py verify \
+              --archives "$RUNNER_TEMP/earlier-sdk" --sha "$SHA" --platform "$SDK_PLATFORM" --recipe "$RECIPE" \
+              --producer "$PRODUCER"; then
+            rm -rf crysta-sdk-archives
+            mv "$RUNNER_TEMP/earlier-sdk" crysta-sdk-archives
+            echo "sdk=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -rf crysta-sdk-archives
+            echo "sdk=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Set up Python for SDK metadata checks
+        id: sdk-python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          update-environment: false
+      - name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ needs.resolve.outputs.sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+      - name: The crysta commit under test
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: python3 tools/ci/crysta_subject.py --sha "$SHA"
+      - name: Check SDK and consumer ABI package locks
+        run: |
+          sdk_platform='${{ matrix.platform }}'
+          metadata_python='${{ steps.sdk-python.outputs.python-path }}'
+          : "${sdk_platform:?The SDK matrix must declare its platform}"
+          : "${metadata_python:?SDK metadata Python must be available}"
+          "$metadata_python" tools/ci/crysta_sdk.py preflight --source-lock "$RUNNER_TEMP/crysta/pixi.lock" --platform "$sdk_platform" --lockfile tools/installer/pixi.lock --environment default
+          for environment in default app; do
+            "$metadata_python" tools/ci/crysta_sdk.py preflight --source-lock "$RUNNER_TEMP/crysta/pixi.lock" --platform "$sdk_platform" --lockfile pixi.lock --environment "$environment"
+          done
+      - name: Identify the SDK compiler-cache inputs
+        if: steps.have.outputs.sdk != 'true'
+        id: compiler-inputs
+        run: |
+          python3 - <<'PYTHON'
+          import hashlib, os
+          from pathlib import Path
+          lock = Path(os.environ['RUNNER_TEMP']) / 'crysta/pixi.lock'
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
+              output.write(f'lock={hashlib.sha256(lock.read_bytes()).hexdigest()}\n')
+          PYTHON
+          echo "CCACHE_DIR=$RUNNER_TEMP/crysta-ccache" >> "$GITHUB_ENV"
+          echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"
+          echo "CCACHE_MAXSIZE=2G" >> "$GITHUB_ENV"
+          # Apply the SDK's existing CPU/memory cap to the binding bootstrap as well.
+          sdk_build_jobs="$(cd "$RUNNER_TEMP/crysta" && bash tools/ci/build-jobs.sh)"
+          echo "CMAKE_BUILD_PARALLEL_LEVEL=$sdk_build_jobs" >> "$GITHUB_ENV"
+          # MSBuild ignores CMake's compiler launcher; Ninja also caches the required Python bootstrap.
+          if [ "$RUNNER_OS" = Windows ]; then
+            echo "CMAKE_GENERATOR=Ninja" >> "$GITHUB_ENV"
+          fi
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: cpp-ci
+          # SDK archives and compiler objects provide the useful warm paths.
+          # Whole builder environments crowd out consumer/WASM caches.
+          cache: false
+          install: false
+      # The install builds crysta's own package, whose compiler output can quote the source: it runs
+      # here, under the output filter, not inside the action.
+      - name: Install crysta's build environment
+        if: steps.have.outputs.sdk != 'true'
+        run: pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --frozen
+      - name: Build, test and pack the SDK
+        timeout-minutes: ${{ matrix.platform == 'win-64' && 75 || matrix.platform == 'osx-arm64' && 49 || 54 }}
+        if: steps.have.outputs.sdk != 'true'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          # A failed test's message and traceback can quote crysta's tests or corpus.
+          PYTEST_ADDOPTS: --tb=no -rN --disable-warnings
+        run: |
+          out="$GITHUB_WORKSPACE/crysta-sdk-archives"
+          mkdir -p "$out"
+          (cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --zero-stats)
+          sdk_status=0
+          (cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci sdk-pack "$SHA" "${{ matrix.platform }}" "$out") || sdk_status=$?
+          (cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --show-stats)
+          [ "$sdk_status" -eq 0 ] || exit "$sdk_status"
+          ls -l "$out"
+      # crysta's tracked record holds its review history too; the SDK carries the public names alone.
+      - name: Put the generated interface record into the SDK
+        if: steps.have.outputs.sdk != 'true'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: python3 tools/ci/crysta_sdk.py surface --source "$CRYSTA_SRC" --commit "$SHA" "crysta-sdk-archives/crysta-sdk-$SHA-${{ matrix.platform }}.tar.gz"
+      # The archive surface left is the one the cache, the artifact, every consumer and a release take.
+      - name: Write the SDK's producer record
+        if: steps.have.outputs.sdk != 'true'
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          RECIPE: ${{ needs.resolve.outputs.recipe }}
+        run: python3 tools/ci/crysta_sdk_record.py write --archives crysta-sdk-archives --sha "$SHA" --platform '${{ matrix.platform }}' --recipe "$RECIPE"
+      - name: Require the complete SDK archive
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          CRYSTA_SDK_PLATFORM: ${{ matrix.platform }}
+        run: |
+          cd crysta-sdk-archives
+          for file in "crysta-sdk-$SHA-$CRYSTA_SDK_PLATFORM.tar.gz" "crysta-sdk-$SHA-$CRYSTA_SDK_PLATFORM.tar.gz.sha256"; do
+            test -s "$file" || { echo "Missing SDK producer output: $file" >&2; exit 1; }
+          done
+          python3 - <<'PYTHON'
+          import hashlib, os
+          from pathlib import Path
+          archive = Path(f'crysta-sdk-{os.environ["SHA"]}-{os.environ["CRYSTA_SDK_PLATFORM"]}.tar.gz')
+          digest = hashlib.sha256()
+          with archive.open('rb') as stream:
+              for block in iter(lambda: stream.read(1 << 20), b''):
+                  digest.update(block)
+          checksum = Path(str(archive) + '.sha256').read_text(encoding='ascii')
+          if checksum != f'{digest.hexdigest()}  {archive.name}\n':
+              raise RuntimeError(f'SDK checksum does not bind the requested archive: {archive}')
+          PYTHON
+      # Built here or restored, the job prints the record of what it hands on, checked against the archive.
+      - name: The SDK's producer record
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+          RECIPE: ${{ needs.resolve.outputs.recipe }}
+        run: python3 tools/ci/crysta_sdk_record.py show --archives crysta-sdk-archives --sha "$SHA" --platform '${{ matrix.platform }}' --recipe "$RECIPE"
+      - uses: ./.github/actions/store
+        with:
+          artifact: edi-crysta-sdk-${{ matrix.platform }}
+          path: crysta-sdk-archives
+          retention-days: 30
+          if-no-files-found: error
+      # The archive edi's pull requests take before the release exists; this attempt built and tested it.
+      - name: Stage the Linux archive
+        if: matrix.platform == 'linux-64'
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-sdk-${{ needs.resolve.outputs.sha }}-linux-64-a${{ github.run_attempt }}
+          path: crysta-sdk-archives/crysta-sdk-${{ needs.resolve.outputs.sha }}-linux-64.tar.gz
+          retention-days: 90
+          if-no-files-found: error
+      - name: Index the SDK by its commit and recipe
+        uses: ./.github/actions/store
+        with:
+          artifact: edi-crysta-sdk-index-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
+          path: crysta-sdk-archives/crysta-sdk-${{ matrix.platform }}.json
+          retention-days: 30
+          if-no-files-found: error
+      # The reports themselves hold the compared expressions; the summary names the cases and lines.
+      - name: Say which SDK tests failed
+        if: ${{ failure() && !cancelled() }}
+        env:
+          SHA: ${{ needs.resolve.outputs.sha }}
+        run: python3 recipe/tools/sdk_red_summary.py "$RUNNER_TEMP/crysta/build/sdk-pack-red/$SHA" "$RUNNER_TEMP/sdk-red/summary.json"
+      - name: Retain failed SDK native observations
+        if: ${{ failure() && !cancelled() }}
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-sdk-red-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}
+          path: ${{ runner.temp }}/sdk-red/summary.json
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The same commit for the browser and with ThreadSanitizer. Their commit's tests are the Linux SDK's.
+  compiled:
+    timeout-minutes: 90
+    needs: resolve
+    name: crysta SDK · ${{ matrix.platform }}
+    if: github.ref == 'refs/heads/main' && needs.resolve.outputs.compile != '[]'
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: ${{ fromJSON(needs.resolve.outputs.compile) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    concurrency:
+      group: crysta-sdk-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
+      cancel-in-progress: false
+      queue: max
+    env:
+      SHA: ${{ needs.resolve.outputs.sha }}
+      RECIPE: ${{ needs.resolve.outputs.recipe }}
+      SDK_PLATFORM: ${{ matrix.platform }}
+      CRYSTA_SDK_ARCHIVES: ${{ github.workspace }}/crysta-sdk-archives
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - id: earlier
+        name: The archive an earlier run built
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 recipe/tools/crysta_sdk_reuse.py --repo "$GITHUB_REPOSITORY" --name "edi-crysta-sdk-index-$SDK_PLATFORM-$SHA-$RECIPE" >> "$GITHUB_OUTPUT"
+      - id: reuse
+        if: steps.earlier.outputs.run != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: edi-crysta-sdk-${{ matrix.platform }}
+          path: crysta-sdk-archives
+          run-id: ${{ steps.earlier.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: ./.github/actions/setup-pixi
+        with:
+          environments: app
+          install: ${{ steps.reuse.outcome != 'success' }}
+      # Installed before crysta's source is on the runner.
+      - name: Install the WebAssembly toolchain
+        if: steps.reuse.outcome != 'success' && matrix.platform == 'wasm32'
+        shell: bash
+        run: pixi run -e app wasm-toolchain
+      - name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ needs.resolve.outputs.sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+      - name: The crysta commit under test
+        run: python3 tools/ci/crysta_subject.py --sha "$SHA"
+      - name: Compile and pack the archive
+        if: steps.reuse.outcome != 'success'
+        run: |
+          CRYSTA_SHA="$SHA" pixi run -e app crysta-compile "$SDK_PLATFORM"
+          # crysta's tracked record holds its review history too; the SDK carries the public names alone.
+          python3 tools/ci/crysta_sdk.py surface --source "$CRYSTA_SRC" --commit "$SHA" "crysta-sdk-archives/crysta-sdk-$SHA-$SDK_PLATFORM.tar.gz"
+          python3 tools/ci/crysta_sdk_record.py write --archives crysta-sdk-archives --sha "$SHA" --platform "$SDK_PLATFORM" --recipe "$RECIPE"
+      - name: The SDK's producer record
+        env:
+          PRODUCER: ${{ steps.reuse.outcome == 'success' && steps.earlier.outputs.producer || github.run_id }}
+        run: python3 tools/ci/crysta_sdk_record.py show --archives crysta-sdk-archives --sha "$SHA" --platform "$SDK_PLATFORM" --recipe "$RECIPE" --producer "$PRODUCER"
+      - uses: ./.github/actions/store
+        with:
+          artifact: edi-crysta-sdk-${{ matrix.platform }}
+          path: crysta-sdk-archives
+          retention-days: 30
+          if-no-files-found: error
+      - name: Index the SDK by its commit and recipe
+        uses: ./.github/actions/store
+        with:
+          artifact: edi-crysta-sdk-index-${{ matrix.platform }}-${{ needs.resolve.outputs.sha }}-${{ needs.resolve.outputs.recipe }}
+          path: crysta-sdk-archives/crysta-sdk-${{ matrix.platform }}.json
+          retention-days: 30
+          if-no-files-found: error

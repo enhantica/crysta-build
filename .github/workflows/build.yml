@@ -1,0 +1,270 @@
+# Builds, tests and publishes the archives of one crysta commit (edi ADR-0148). It is started by hand or by enhantica's
+# tools. `linux` builds the Linux archive and runs the Linux suite; `full` builds and tests everything and publishes the
+# release `build-<commit>`. A commit that has passed is not built again.
+name: Build crysta
+
+run-name: crysta ${{ inputs.crysta-sha }} ${{ inputs.set }} edi ${{ inputs.edi-sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      crysta-sha:
+        description: The full crysta commit to build
+        type: string
+        required: true
+      edi-sha:
+        description: The edi commit whose shared tools are used, on edi's dev or main
+        type: string
+        required: true
+      recipe-sha:
+        description: This repository's main commit the request was checked against
+        type: string
+        required: true
+      set:
+        description: What to build and test
+        type: choice
+        options: [linux, full]
+        default: linux
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # The private source repository's name, so a rename changes no workflow.
+  CRYSTA_SOURCE: ${{ vars.CRYSTA_SOURCE }}
+
+jobs:
+  # Nothing of crysta's comes onto this runner: the check asks GitHub for the commit's record alone.
+  pin:
+    name: pin
+    if: github.ref == 'refs/heads/main'
+    # It waits here while another run tests the same commit.
+    timeout-minutes: 250
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    outputs:
+      run: ${{ steps.state.outputs.run }}
+      subject: ${{ steps.subject.outputs.line }}
+    env:
+      SHA: ${{ inputs.crysta-sha }}
+      EDI_SHA: ${{ inputs.edi-sha }}
+      RECIPE_SHA: ${{ inputs.recipe-sha }}
+      SET: ${{ inputs.set }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      # The request was checked against one recipe commit: a run of any other would build another key.
+      - name: Refuse a recipe commit other than the one asked for
+        run: |
+          [ "$GITHUB_SHA" = "$RECIPE_SHA" ] || { echo "the run is at $GITHUB_SHA, not the asked $RECIPE_SHA" >&2; exit 1; }
+      # Before any key is read: the tools that will run beside the source come from a merged edi commit.
+      - name: Refuse an edi commit that is on neither dev nor main
+        run: |
+          for sha in "$SHA" "$EDI_SHA"; do
+            [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "not a full commit id (40 lowercase hex): $sha" >&2; exit 1; }
+          done
+          for branch in dev main; do
+            case "$(gh api "repos/enhantica/edi/compare/$EDI_SHA...$branch" --jq .status)" in
+              ahead | identical) echo "edi $EDI_SHA is on $branch"; exit 0 ;;
+            esac
+          done
+          echo "edi $EDI_SHA is on neither dev nor main" >&2
+          exit 1
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /pixi.toml
+            /pixi.lock
+            /.github/
+            /tools/ci/
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      # Nothing of the checkout has run yet. An older commit's action would hand the key to a tag, which can be moved.
+      - name: Refuse an edi commit from before the key's actions were pinned
+        run: python3 recipe/tools/edi_minimum.py "$EDI_SHA"
+      # An edi commit from before the source's name was a setting would look for a fixed name.
+      - name: Refuse edi tools that do not read the source's name
+        run: |
+          said=$(python3 tools/ci/crysta_fetch.py --source)
+          grep -qwF -- "$CRYSTA_SOURCE" <<<"$said" || { echo "edi $EDI_SHA does not read CRYSTA_SOURCE" >&2; exit 1; }
+      - name: Mint a crysta read token
+        id: token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ env.CRYSTA_SOURCE }}
+          permission-contents: read
+      - name: Name both repositories and the commit
+        id: subject
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          python3 tools/ci/crysta_fetch.py --prove-source
+          tree=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$CRYSTA_SOURCE/git/commits/$SHA" --jq .tree.sha)
+          source=$(gh api "repos/$GITHUB_REPOSITORY_OWNER/$CRYSTA_SOURCE" --jq .id)
+          line="crysta-ci pin sha=$SHA tree=$tree set=$SET source=$source producer=$GITHUB_REPOSITORY_ID"
+          line="$line recipe=$GITHUB_SHA edi=$EDI_SHA run=$GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+          echo "$line"
+          echo "line=$line" >> "$GITHUB_OUTPUT"
+      - name: Whether the commit is still to build and test
+        id: state
+        env:
+          PYTHONPATH: tools/ci
+        run: |
+          python3 recipe/tools/crysta_pin.py state --sha "$SHA" --set "$SET" >> "$GITHUB_OUTPUT"
+          echo "$SHA" > testing.txt
+      - name: Say that this run tests the commit
+        if: steps.state.outputs.run == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: crysta-testing-${{ inputs.set }}-${{ inputs.crysta-sha }}
+          path: testing.txt
+          retention-days: 3
+          overwrite: true
+
+  crysta-sdk:
+    needs: pin
+    if: needs.pin.outputs.run == 'true'
+    uses: ./.github/workflows/archives.yml
+    secrets: inherit
+    with:
+      crysta-sha: ${{ inputs.crysta-sha }}
+      edi-sha: ${{ inputs.edi-sha }}
+      linux-only: ${{ inputs.set == 'linux' }}
+
+  # It starts beside the archives: the jobs that take one wait for it, the others do not.
+  crysta:
+    needs: pin
+    if: needs.pin.outputs.run == 'true'
+    uses: ./.github/workflows/tests.yml
+    secrets: inherit
+    with:
+      crysta-sha: ${{ inputs.crysta-sha }}
+      edi-sha: ${{ inputs.edi-sha }}
+      linux: true
+      macos: ${{ inputs.set == 'full' }}
+
+  qualification:
+    needs: [pin, crysta-sdk, crysta]
+    if: ${{ !cancelled() && needs.pin.outputs.run == 'true' }}
+    name: qualification · ${{ inputs.set }} · ${{ inputs.crysta-sha }}
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      SHA: ${{ inputs.crysta-sha }}
+      SET: ${{ inputs.set }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: Every archive was built and every job passed
+        shell: bash
+        env:
+          SDK: ${{ needs.crysta-sdk.result }}
+          SUITE: ${{ needs.crysta.result }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "archives: $SDK, suite: $SUITE"
+          test "$SDK" = success
+          # On the Linux set a red nightly part is set aside by its job; the full set needs every job.
+          test "$SET" = linux || test "$SUITE" = success
+          python3 recipe/tools/crysta_parts.py --set "$SET" --out "$RUNNER_TEMP/parts"
+      - name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ inputs.crysta-sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+      - name: Every test has one outcome
+        run: |
+          out="$PWD" parts="$RUNNER_TEMP/parts" aside=""
+          if python3 -c 'import json, sys; sys.exit(not json.load(open(sys.argv[1]))["set_aside"])' "$parts/parts.json"; then
+            aside="--aside $parts/parts.json"
+          fi
+          cd "$RUNNER_TEMP/crysta"
+          python3 tools/ci/qualification.py --commit "$SHA" --set "$SET" --records "$parts/records" \
+            --capable "$parts/capable" --out "$out/qualification.json" --run "$GITHUB_RUN_ID" $aside
+      - uses: ./.github/actions/store
+        with:
+          artifact: crysta-qualification-${{ inputs.set }}-${{ inputs.crysta-sha }}
+          path: qualification.json
+          retention-days: 90
+          if-no-files-found: error
+          overwrite: 'true'
+      # The publisher has no source to compare with, so its files are checked here, together.
+      - name: The archives to publish
+        if: inputs.set == 'full'
+        uses: actions/download-artifact@v4
+        with:
+          pattern: edi-crysta-sdk-*
+          path: downloaded
+      - name: Put each archive in its platform's folder
+        if: inputs.set == 'full'
+        run: |
+          mkdir release
+          for platform in linux-64 osx-arm64 win-64 wasm32 linux-64-tsan; do
+            mv "downloaded/edi-crysta-sdk-$platform" "release/$platform"
+          done
+          cp qualification.json release/
+      - name: Check and hand on the release's files
+        if: inputs.set == 'full'
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-release-${{ inputs.crysta-sha }}
+          path: release
+          retention-days: 3
+          if-no-files-found: error
+          overwrite: 'true'
+
+  # It asks for a token that writes to this repository alone and never reads the source: it only attaches what
+  # the qualification checked.
+  publish:
+    needs: [pin, qualification]
+    if: inputs.set == 'full' && github.ref == 'refs/heads/main'
+    name: publish
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: publish-${{ inputs.crysta-sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - uses: actions/download-artifact@v4
+        with:
+          name: crysta-release-${{ inputs.crysta-sha }}
+          path: release
+      - name: Mint the publisher's token
+        id: token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
+        with:
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          SHA: ${{ inputs.crysta-sha }}
+          SUBJECT: ${{ needs.pin.outputs.subject }}
+        run: |
+          python3 recipe/tools/publish.py --sha "$SHA" --archives release \
+            --qualification release/qualification.json --subject "$SUBJECT"

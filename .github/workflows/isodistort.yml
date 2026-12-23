@@ -1,0 +1,99 @@
+# The ISODISTORT reference: crysta's magnetic irreps, order-parameter directions and symmetry modes compared with the
+# ISODISTORT web service once a night. It has its own workflow because it alone needs a write permission, for the day's
+# request counter, which is a git reference, and because its traffic has a daily budget.
+name: ISODISTORT reference
+
+on:
+  schedule:
+    - cron: '45 1 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: isodistort-live
+  cancel-in-progress: false
+
+env:
+  # The private source repository's name, so a rename changes no workflow (ADR-0148).
+  CRYSTA_SOURCE: ${{ vars.CRYSTA_SOURCE }}
+
+jobs:
+  live:
+    name: ISODISTORT reference / live
+    if: github.ref == 'refs/heads/main'
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        # Every script after crysta's source arrives prints through the output filter (ADR-0083).
+        shell: python3 tools/ci/public_log.py {0}
+    steps:
+      # Its default token can write here, so it is one fixed commit.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          repository: enhantica/edi
+          ref: dev
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/
+            !/docs/
+            !/website/
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          path: recipe
+      # Nothing of the checkout has run yet. An older commit's action would hand the key to a tag, which can be moved.
+      - name: Refuse an edi commit from before the key's actions were pinned
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 recipe/tools/edi_minimum.py "$(git rev-parse HEAD)"
+      - name: The crysta commit the app is built against
+        id: pin
+        shell: bash
+        run: |
+          sha=$(python3 -c 'import re, pathlib; print(re.search(r"CRYSTA_COMMIT\s*=\s*\"([0-9a-f]{40})\"", pathlib.Path("pixi.toml").read_text()).group(1))')
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ steps.pin.outputs.sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          full-history: 'false'
+      - name: The crysta commit under test
+        run: python3 tools/ci/crysta_subject.py --sha "${{ steps.pin.outputs.sha }}"
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: default
+          cache: false
+          install: false
+      - name: Install crysta's environment
+        run: pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e default --frozen
+      - name: The reference run under the day's counter
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          pixi run isodistort-nightly -- --live --slug "$GITHUB_REPOSITORY"
+      - name: The run's summary
+        if: always()
+        run: |
+          summary="$RUNNER_TEMP/crysta/build/isodistort/reference/summary.json"
+          if [ -f "$summary" ]; then
+            { echo '```json'; cat "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Keep the failing cases
+        if: always()
+        uses: ./.github/actions/store
+        with:
+          artifact: isodistort-failing-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/crysta/build/isodistort/reference/retained/
+          retention-days: 14
+          if-no-files-found: ignore
