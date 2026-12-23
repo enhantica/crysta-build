@@ -22,7 +22,16 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Before anything of the change runs: main's own copy of the check reads the change's files as data. A change
+      # of the check itself is judged by the old one too.
+      - name: The change, by main's own check
+        run: |
+          mkdir "$RUNNER_TEMP/main"
+          git show origin/main:tools/check_recipe.py > "$RUNNER_TEMP/main/check_recipe.py"
+          python3 -I "$RUNNER_TEMP/main/check_recipe.py" --base origin/main
       - name: The checks themselves
+        if: ${{ !cancelled() }}  # both verdicts are shown
         run: python3 -m unittest discover -s tools -p 'test_*.py'
       - name: The change
+        if: ${{ !cancelled() }}
         run: python3 tools/check_recipe.py --base origin/main

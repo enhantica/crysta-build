@@ -4,9 +4,10 @@
     python3 tools/check_recipe.py --base origin/main
 
 Every commit must descend from this repository's first commit, so no other history can be merged
-in, and may only hold the recipe's own files. The workflows must keep the two keys where they
-belong: each goes to the action that turns it into a token, in a job open to main alone, and a job
-that holds crysta's source saves no cache.
+in, and may only hold the recipe's own files. The workflows must keep the app's key where it
+belongs: it goes to one fixed commit of the action that turns it into a token for one repository
+and one right, in a job open to main alone; the publishing job never fetches crysta's source, and a
+job that holds the source saves no cache.
 """
 
 from __future__ import annotations
@@ -23,12 +24,17 @@ RECIPE = re.compile(
     r'README\.md|LICENSE|\.gitignore|required-steps\.json'
     r'|\.github/workflows/[\w-]+\.yml|tools/[\w-]+\.(py|sh|toml)'
 )
-TOKEN = 'actions/create-github-app-token@'
+TOKENS = 'actions/create-github-app-token@'
+# The one commit of that action that may receive the key: v2.2.2. A tag can be moved.
+TOKEN = TOKENS + 'fee1f7d63c2ff003460e3d139729b119787bc349'
 SOURCE = './.github/actions/crysta-source'
-# Which environment holds each key.
-KEYS = {'CRYSTA_SOURCE_KEY': 'crysta-source', 'CRYSTA_PUBLISHER_KEY': 'release'}
-# Not keys: GitHub's own token, and the password the failing ISODISTORT cases are stored under.
-OTHER = {'GITHUB_TOKEN', 'ISODISTORT_FIXTURE_KEY'}
+STORE = './.github/actions/store'
+# The app's key, its environment, and the one job that may ask for a token that writes.
+KEY = 'CRYSTA_SOURCE_KEY'
+ENVIRONMENT = 'crysta-source'
+PUBLISH = 'build.yml/publish'
+# Not a key: GitHub's own token.
+OTHER = {'GITHUB_TOKEN'}
 SECRET = re.compile(r'\bsecrets\b(?:\s*\.\s*(\w+))?')
 SAVES = re.compile(r'actions/cache(/save)?@')
 
@@ -75,25 +81,27 @@ def key_problems(where: str, job: dict) -> list[str]:
                 continue
             step = steps[path[1]] if path[0] == 'steps' else {}
             uses = str(step.get('uses', ''))
-            if name not in KEYS:
+            if name != KEY:
                 found.append(f'{where}: reads a secret this repository does not name')
             elif path[2:] != ('with', 'private-key') or not (
-                uses.startswith(TOKEN) or (uses == SOURCE and name == 'CRYSTA_SOURCE_KEY')
+                uses == TOKEN or (uses == SOURCE and where != PUBLISH)
             ):
-                found.append(f'{where}: {name} goes to something other than the token action')
-            elif environment != KEYS[name]:
-                found.append(f'{where}: {name} is read outside the environment {KEYS[name]}')
+                found.append(
+                    f'{where}: {name} goes to something other than the pinned token action'
+                )
+            elif environment != ENVIRONMENT:
+                found.append(f'{where}: {name} is read outside the environment {ENVIRONMENT}')
     return found
 
 
 def token_problems(where: str, job: dict) -> list[str]:
     found = []
     for step in job.get('steps') or []:
-        if not str(step.get('uses', '')).startswith(TOKEN):
+        if not str(step.get('uses', '')).startswith(TOKENS):
             continue
         given = step.get('with') or {}
         rights = {key: value for key, value in given.items() if key.startswith('permission-')}
-        if job.get('environment') == 'release':
+        if where == PUBLISH:
             asked, right = '${{ github.event.repository.name }}', {'permission-contents': 'write'}
         else:
             asked, right = '${{ env.CRYSTA_SOURCE }}', {'permission-contents': 'read'}
@@ -107,13 +115,16 @@ def workflow_problems(name: str, workflow: dict) -> list[str]:
     for key, job in (workflow.get('jobs') or {}).items():
         where = f'{name}/{key}'
         found += key_problems(where, job) + token_problems(where, job)
-        # A called workflow of this repository reads its environments' keys only when they are passed on.
+        # A called workflow of this repository gets its environments' keys only when passed on.
         if job.get('secrets') == 'inherit' and not str(job.get('uses', '')).startswith(
             './.github/workflows/'
         ):
             found.append(f'{where}: hands the keys to another repository')
         uses = [str(step.get('uses', '')) for step in job.get('steps') or []]
-        if SOURCE in uses and any(SAVES.match(use) for use in uses):
+        keeps = [step for step in job.get('steps') or [] if (step.get('with') or {}).get('key')]
+        if SOURCE in uses and (
+            any(SAVES.match(use) for use in uses) or any(s.get('uses') == STORE for s in keeps)
+        ):
             found.append(f"{where}: a job with crysta's source saves a cache")
         if name == 'lint.yml' and job.get('environment'):
             found.append(f'{where}: lint names an environment')
