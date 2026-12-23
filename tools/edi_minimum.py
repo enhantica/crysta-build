@@ -13,8 +13,9 @@ import sys
 
 from crysta_recipe import gh
 
-# The merge into edi's dev that pinned every action the key goes to. All zeros accepts no commit.
-MINIMUM = 'dbd81f5cfd67d4be83c270fc3523dd35739c3443'
+# The merge into edi's dev that repaired the Windows compile check; every action the key goes to was pinned before
+# it. All zeros accepts no commit.
+MINIMUM = '2c8b3d8685b075ab2812caf39d6314bd45c4a6a9'
 
 
 def problem(sha: str, minimum: str = MINIMUM) -> str:
