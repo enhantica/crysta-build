@@ -1,0 +1,12 @@
+name: Trial
+on: workflow_dispatch
+permissions: {}
+jobs:
+  trial:
+    if: false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          repositories: crysta-build
+          permission-contents: write
