@@ -54,6 +54,11 @@ COMPILER = re.compile(
     r'^(?P<file>[^\s:][^:]*):(?P<line>\d+):(?:\d+:)? (?P<level>fatal error|error|warning): '
     r'.*?(?: \[(?P<flag>-W[^\]\s]+)\])?$'
 )
+# MSVC writes file(line) or file(line,column), and its number in the flag's place.
+MSVC = re.compile(
+    r'^(?P<file>\S[^()]*)\((?P<line>\d+)(?:,\d+)?\) ?: '
+    r'(?P<level>fatal error|error|warning) (?P<flag>C\d+):'
+)
 CMAKE = re.compile(r'^CMake Error at (?P<file>[^:]+):(?P<line>\d+)')
 # A linker names the symbol it missed, so its errors are all one finding.
 LINKER = re.compile(
@@ -114,7 +119,7 @@ def output(kind: str, log: Path, root: Path | None, name: str) -> list[str]:
     for raw in text.splitlines():
         line = raw.strip()
         if kind == 'build':
-            if match := COMPILER.match(line):
+            if match := COMPILER.match(line) or MSVC.match(line):
                 flag = f' {match["flag"]}' if match['flag'] else ''
                 found.append(f'{place(match, root)} {match["level"]}{flag}')
             elif match := CMAKE.match(line):

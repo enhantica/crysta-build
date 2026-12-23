@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Choose the records crysta's qualification reads, from this run's jobs.
 
-    python3 tools/ci/crysta_parts.py --set linux|full --out DIR
+    python3 recipe/tools/crysta_parts.py --set linux|full --out DIR
 
 Each crysta job counts by its latest execution across the run's attempts. The Python suite's
-parts are the ones tools/ci/ci-shards.json plans; each must have its latest execution and the
+parts are the ones edi's tools/ci/ci-shards.json plans; each must have its latest execution and the
 outcome record whose upload that execution's own log names by ID, never an earlier attempt's.
 On the Linux set a red part of the nightly group is set aside by its job, with or without a
 record: the long-test rule (owner, 2026-12-20). Every other red crysta job, a missing part or a
@@ -24,10 +24,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 import zipfile
 from pathlib import Path
 
-SHARDS = Path(__file__).resolve().parent / 'ci-shards.json'
+# edi's plan, which tests.yml splits the suite by; this repository is checked out in a folder of edi's checkout.
+SHARDS = Path(__file__).resolve().parents[2] / 'tools/ci/ci-shards.json'
 PART = 'crysta / python full · Linux · {group} {k}/{n}'
 RECORD = 'crysta-python-outcomes-{group}-{k}-{n}'
 CAPABLE = ('crysta / avx512 · Linux · ', 'crysta-avx512-')
@@ -36,25 +38,36 @@ LONG = 'nightly'  # the group the long-test rule sets aside on the Linux set
 UPLOADED = re.compile(r'Artifact (\S+) has been successfully uploaded!.* Artifact ID is (\d+)')
 
 
+# Seconds to wait before each new try of a gh call: GitHub fails a request now and then.
+RETRY_DELAYS = (5, 15, 45)
+
+
+def gh(*args: str, text: bool = True) -> str | bytes:
+    """A gh call's output, tried again after a failure; the last failure prints its errors."""
+    for delay in (*RETRY_DELAYS, None):
+        done = subprocess.run(['gh', *args], check=False, capture_output=True, text=text)
+        if done.returncode == 0:
+            return done.stdout
+        if delay is None:
+            error = done.stderr if text else done.stderr.decode('utf-8', 'replace')
+            print(error, end='', file=sys.stderr, flush=True)
+            raise subprocess.CalledProcessError(
+                done.returncode, done.args, done.stdout, done.stderr
+            )
+        print(f'crysta-parts: gh {args[0]} failed, trying again in {delay} s', flush=True)
+        time.sleep(delay)
+    raise AssertionError('unreachable')
+
+
 def api(path: str, key: str) -> list[dict]:
     """Every page of a GitHub list, as one list of its items."""
-    out = subprocess.run(
-        ['gh', 'api', '--paginate', path, '--jq', f'.{key}[] | tojson'],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    out = gh('api', '--paginate', path, '--jq', f'.{key}[] | tojson')
     return [json.loads(line) for line in out.splitlines() if line.strip()]
 
 
 def uploads(repo: str, job: dict) -> dict[int, str]:
     """The artifacts a job execution's log says it uploaded, by ID."""
-    text = subprocess.run(
-        ['gh', 'api', '--allow-escape-sequences', f'repos/{repo}/actions/jobs/{job["id"]}/logs'],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
+    text = gh('api', '--allow-escape-sequences', f'repos/{repo}/actions/jobs/{job["id"]}/logs')
     return {int(i): name for name, i in UPLOADED.findall(text)}
 
 
@@ -79,11 +92,7 @@ def stored_by(logged: dict[int, str], artifacts: list[dict], name: str) -> list[
 
 
 def unpack(repo: str, artifact: dict, into: Path) -> None:
-    data = subprocess.run(
-        ['gh', 'api', f'repos/{repo}/actions/artifacts/{artifact["id"]}/zip'],
-        check=True,
-        capture_output=True,
-    ).stdout
+    data = gh('api', f'repos/{repo}/actions/artifacts/{artifact["id"]}/zip', text=False)
     into.mkdir(parents=True, exist_ok=True)
     zipfile.ZipFile(io.BytesIO(data)).extractall(into)
 
