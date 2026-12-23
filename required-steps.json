@@ -1,5 +1,5 @@
 {
- "about": "The jobs and steps each run must have. lint checks every change against main's copy of this file. `if` lists the accepted condition texts, `runs` how many matrix jobs share a name. To remove or rename a job or step, first merge a `retired` row with workflow, job, step, date and reason.",
+ "about": "The jobs and steps each run must have. lint checks every change against main's copy of this file. `if` lists the accepted condition texts, `runs` how many matrix jobs share a name. A job of one platform may have an entry of its own beside its matrix's. To remove or rename a job or step, first merge a `retired` row with workflow, job, step, date and reason.",
  "routes": {
   "linux": {
    "workflow": "build.yml",
@@ -35,6 +35,7 @@
     "pin",
     "crysta-sdk / resolve",
     "crysta-sdk / crysta SDK",
+    "crysta-sdk / crysta SDK · osx-arm64",
     "crysta / plan",
     "crysta / checks · Linux",
     "crysta / checks · macOS",
@@ -118,6 +119,21 @@
     "steps": {
      "crysta's source, whose lines no later step prints or stores": {},
      "The crysta commit under test": {},
+     "The SDK's producer record": {},
+     "Index the SDK by its commit and recipe": {}
+    },
+    "runs": 2
+   },
+   "crysta-sdk / crysta SDK · osx-arm64": {
+    "if": [
+     [
+      "needs.pin.outputs.run == 'true'",
+      "github.ref == 'refs/heads/main'"
+     ]
+    ],
+    "steps": {
+     "crysta's source, whose lines no later step prints or stores": {},
+     "The crysta commit under test": {},
      "Check the SDK build read the files left to it": {
       "if": [
        "matrix.platform == 'osx-arm64'"
@@ -125,8 +141,7 @@
      },
      "The SDK's producer record": {},
      "Index the SDK by its commit and recipe": {}
-    },
-    "runs": 2
+    }
    },
    "crysta / plan": {
     "if": [
