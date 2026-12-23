@@ -8,9 +8,13 @@ import unittest
 from pathlib import Path
 
 import check_recipe
+import yaml
 
+# Written out, not taken from the check, so a change of its pin shows here.
+TOKEN = 'actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349'
+TAG = 'actions/create-github-app-token@v2'
 READ = {
-    'uses': check_recipe.TOKEN,
+    'uses': TOKEN,
     'with': {
         'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ env.CRYSTA_SOURCE }}',
@@ -22,7 +26,7 @@ FETCH = {
     'with': {'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}'},
 }
 PUBLISH = {
-    'uses': check_recipe.TOKEN,
+    'uses': TOKEN,
     'with': {
         'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ github.event.repository.name }}',
@@ -52,16 +56,12 @@ class Keys(unittest.TestCase):
         cases = {
             'a build step with the key': found({'run': 'make', 'env': {'KEY': key}}),
             'a job-wide key': found(env={'KEY': key}),
-            'a tag of the token action': found({**READ, 'uses': check_recipe.TOKENS + 'v2'}),
-            'another commit of the token action': found(
-                {**READ, 'uses': check_recipe.TOKENS + '0' * 40}
-            ),
+            'a tag of the token action': found({**READ, 'uses': TAG}),
+            'another commit of the token action': found({**READ, 'uses': TAG[:-2] + '0' * 40}),
             'the pinned commit of another action': found(
-                {**READ, 'uses': check_recipe.TOKEN.replace('actions/', 'someone/')}
+                {**READ, 'uses': TOKEN.replace('actions/', 'someone/')}
             ),
-            'a short commit of the token action': found(
-                {**READ, 'uses': check_recipe.TOKEN[:-33]}
-            ),
+            'a short commit of the token action': found({**READ, 'uses': TOKEN[:-33]}),
             'another environment': found(READ, environment='release'),
             'no environment': found(READ, environment=None),
             'the source in the publishing job': found(PUBLISH, FETCH, of='publish'),
@@ -97,6 +97,46 @@ class Keys(unittest.TestCase):
         self.assertEqual(found(FETCH, {'uses': 'actions/cache/restore@v4'}), [])
 
 
+class Judge(unittest.TestCase):
+    def setUp(self):
+        folder = Path(__file__).resolve().parents[1] / '.github/workflows'
+        self.judge = yaml.safe_load((folder / 'judge.yml').read_text(encoding='utf-8'))
+
+    def refused(self, name, **changes):
+        return check_recipe.workflow_problems(name, {**self.judge, **changes})
+
+    def test_accepts_the_workflow_as_it_is(self):
+        self.assertEqual(check_recipe.workflow_problems('judge.yml', self.judge), [])
+
+    def test_refuses_the_same_workflow_under_another_name(self):
+        self.assertTrue(self.refused('other.yml'))
+
+    def test_refuses_the_trigger_in_every_spelling_elsewhere(self):
+        for on in (
+            'pull_request_target',
+            ['push', 'pull_request_target'],
+            {'pull_request_target': None},
+        ):
+            self.assertTrue(check_recipe.workflow_problems('build.yml', {True: on, 'jobs': {}}), on)
+
+    def test_refuses_another_form(self):
+        job = self.judge['jobs']['judge']
+        checkout, check = job['steps']
+        read = {**checkout, 'with': {'ref': '${{ github.event.pull_request.head.sha }}'}}
+        jobs = {
+            'an environment': {**job, 'environment': 'crysta-source'},
+            'the change checked out': {**job, 'steps': [read, check]},
+            'a step more': {**job, 'steps': [checkout, check, {'run': 'make'}]},
+            'no check': {**job, 'steps': [checkout]},
+            'a check that may fail': {**job, 'continue-on-error': True},
+        }
+        for name, changed in jobs.items():
+            self.assertTrue(self.refused('judge.yml', jobs={'judge': changed}), name)
+        self.assertTrue(self.refused('judge.yml', permissions={'contents': 'write'}))
+        self.assertTrue(self.refused('judge.yml', **{'env': {'A': 'b'}}))
+        self.assertTrue(check_recipe.workflow_problems('judge.yml', {**self.judge, True: 'push'}))
+
+
 class History(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -127,6 +167,12 @@ class History(unittest.TestCase):
     def test_accepts_a_recipe_change(self):
         self.commit('tools/publish.py')
         self.assertEqual(check_recipe.history_problems('main'), [])
+
+    def test_reads_the_change_and_not_the_checkout(self):
+        self.commit('src/engine.cpp')
+        self.git('checkout', '-q', 'main')
+        self.assertEqual(check_recipe.history_problems('HEAD'), [])
+        self.assertEqual(len(check_recipe.history_problems('HEAD', 'recipe/one')), 1)
 
     def test_refuses_a_file_outside_the_recipe_even_when_a_later_commit_removes_it(self):
         self.commit('src/engine.cpp')

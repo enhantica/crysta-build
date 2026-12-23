@@ -1,13 +1,16 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Check a change of the recipe before it reaches main.
 
-    python3 tools/check_recipe.py --base origin/main
+    python3 tools/check_recipe.py --base origin/main [--change COMMIT]
+
+The change is read from git as data, so judging it runs nothing of it.
 
 Every commit must descend from this repository's first commit, so no other history can be merged
 in, and may only hold the recipe's own files. The workflows must keep the app's key where it
 belongs: it goes to one fixed commit of the action that turns it into a token for one repository
 and one right, in a job open to main alone; the publishing job never fetches crysta's source, and a
-job that holds the source saves no cache.
+job that holds the source saves no cache. Only judge.yml, in its one form, may start on
+pull_request_target, which gives a pull request's run main's rights.
 """
 
 from __future__ import annotations
@@ -16,7 +19,6 @@ import argparse
 import re
 import subprocess
 import sys
-from pathlib import Path
 
 import yaml
 
@@ -37,20 +39,47 @@ PUBLISH = 'build.yml/publish'
 OTHER = {'GITHUB_TOKEN'}
 SECRET = re.compile(r'\bsecrets\b(?:\s*\.\s*(\w+))?')
 SAVES = re.compile(r'actions/cache(/save)?@')
+# The workflow that judges a change by main's own copy of this file. To change its form, first let
+# this check accept both forms, then change the workflow.
+JUDGE = 'judge.yml'
+JUDGE_FORM = {
+    'name': 'Judge',
+    'on': {'pull_request_target': {'branches': ['main']}},
+    'permissions': {'contents': 'read'},
+    'jobs': {
+        'judge': {
+            'name': 'judged by main',
+            'runs-on': 'ubuntu-24.04',
+            'timeout-minutes': 10,
+            'steps': [
+                {
+                    'uses': 'actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09',
+                    'with': {'ref': 'main', 'fetch-depth': 0},
+                },
+                {
+                    'name': "The change, by main's own check",
+                    'env': {'CHANGE': '${{ github.event.pull_request.head.sha }}'},
+                    'run': 'git fetch --quiet --no-tags origin "$CHANGE"\n'
+                    'python3 -I tools/check_recipe.py --base HEAD --change "$CHANGE"\n',
+                },
+            ],
+        }
+    },
+}
 
 
 def git(*args: str) -> str:
     return subprocess.run(['git', *args], check=True, capture_output=True, text=True).stdout
 
 
-def history_problems(base: str) -> list[str]:
+def history_problems(base: str, change: str = 'HEAD') -> list[str]:
     first = git('rev-list', '--max-parents=0', base).split()
     found = [
         f'{commit[:12]} starts another history'
-        for commit in git('rev-list', '--max-parents=0', 'HEAD').split()
+        for commit in git('rev-list', '--max-parents=0', change).split()
         if commit not in first
     ]
-    for commit in git('rev-list', 'HEAD', f'^{base}').split():
+    for commit in git('rev-list', change, f'^{base}').split():
         names = git('ls-tree', '-r', '-z', '--name-only', commit)
         found += [
             f'{commit[:12]} holds {name!r}, which is not a recipe file'
@@ -110,8 +139,18 @@ def token_problems(where: str, job: dict) -> list[str]:
     return found
 
 
+def judge_problems(name: str, workflow: dict) -> list[str]:
+    # YAML reads the key `on` as true.
+    form = {'on' if key is True else key: value for key, value in workflow.items()}
+    if name == JUDGE:
+        return [] if form == JUDGE_FORM else [f'{name}: differs from its one allowed form']
+    if 'pull_request_target' in str(form.get('on')):
+        return [f'{name}: only {JUDGE} may start on pull_request_target']
+    return []
+
+
 def workflow_problems(name: str, workflow: dict) -> list[str]:
-    found = []
+    found = judge_problems(name, workflow)
     for key, job in (workflow.get('jobs') or {}).items():
         where = f'{name}/{key}'
         found += key_problems(where, job) + token_problems(where, job)
@@ -137,9 +176,15 @@ def workflow_problems(name: str, workflow: dict) -> list[str]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--base', required=True)
-    found = history_problems(parser.parse_args().base)
-    for path in sorted(Path('.github/workflows').glob('*.yml')):
-        found += workflow_problems(path.name, yaml.safe_load(path.read_text(encoding='utf-8')))
+    parser.add_argument('--change', default='HEAD')
+    given = parser.parse_args()
+    found = history_problems(given.base, given.change)
+    names = git('ls-tree', '--name-only', given.change, '.github/workflows/').split()
+    if f'.github/workflows/{JUDGE}' not in names:
+        found.append(f'{JUDGE} is missing')
+    for path in names:
+        workflow = yaml.safe_load(git('show', f'{given.change}:{path}'))
+        found += workflow_problems(path.rsplit('/', 1)[1], workflow)
     print('\n'.join(found) or 'the recipe is in order')
     return bool(found)
 
