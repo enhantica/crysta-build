@@ -114,7 +114,7 @@ jobs:
         with:
           sha: ${{ inputs.crysta-sha }}
           app-id: ${{ vars.ENHANTICA_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
           # crysta's tests read its history, branches and tags, as its own CI checks it out.
           full-history: 'true'
       - &subject
@@ -589,7 +589,7 @@ jobs:
         with:
           sha: ${{ inputs.crysta-sha }}
           app-id: ${{ vars.ENHANTICA_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
           # crysta's tests read its history, branches and tags, as its own CI checks it out.
           full-history: 'true'
       - name: The crysta commit under test
@@ -1058,7 +1058,7 @@ jobs:
         with:
           sha: ${{ inputs.crysta-sha }}
           app-id: ${{ vars.ENHANTICA_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
           base: ${{ matrix.part == '' && '31d0f0950d764af3b774997b8c664409941e3f6a' || '' }}
       - *subject
       # The pinned setup every job starts with; the launcher then serves crysta main's manifest too.

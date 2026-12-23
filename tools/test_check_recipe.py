@@ -12,14 +12,22 @@ import check_recipe
 READ = {
     'uses': 'actions/create-github-app-token@v2',
     'with': {
-        'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
+        'private-key': '${{ secrets.CRYSTA_READ_KEY }}',
         'repositories': '${{ env.CRYSTA_SOURCE }}',
         'permission-contents': 'read',
     },
 }
 FETCH = {
     'uses': './.github/actions/crysta-source',
-    'with': {'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}'},
+    'with': {'private-key': '${{ secrets.CRYSTA_READ_KEY }}'},
+}
+PUBLISH = {
+    'uses': 'actions/create-github-app-token@v2',
+    'with': {
+        'private-key': '${{ secrets.CRYSTA_READ_KEY }}',
+        'repositories': '${{ github.event.repository.name }}',
+        'permission-contents': 'write',
+    },
 }
 
 
@@ -36,13 +44,21 @@ class Keys(unittest.TestCase):
     def test_accepts_the_two_ways_to_a_source_token(self):
         self.assertEqual(found(READ, FETCH), [])
 
+    def test_accepts_the_publishing_token(self):
+        self.assertEqual(found(PUBLISH, environment='release'), [])
+
     def test_refuses(self):
-        key = '${{ secrets.CRYSTA_SOURCE_KEY }}'
+        key = '${{ secrets.CRYSTA_READ_KEY }}'
         cases = {
             'a build step with the key': found({'run': 'make', 'env': {'KEY': key}}),
             'a job-wide key': found(env={'KEY': key}),
             'another environment': found(READ, environment='release'),
             'no environment': found(READ, environment=None),
+            'the source in the publishing job': found(PUBLISH, FETCH, environment='release'),
+            'a publishing token for the source': found(
+                token(**{'permission-contents': 'write'}), environment='release'
+            ),
+            'a publishing token beside the source': found(PUBLISH),
             'a write right': found(token(**{'permission-contents': 'write'})),
             'a second right': found(token(**{'permission-issues': 'read'})),
             'a second repository': found(token(repositories='${{ env.CRYSTA_SOURCE }},edi')),

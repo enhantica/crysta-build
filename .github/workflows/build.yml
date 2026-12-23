@@ -93,7 +93,7 @@ jobs:
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.ENHANTICA_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ env.CRYSTA_SOURCE }}
           permission-contents: read
@@ -186,7 +186,7 @@ jobs:
         with:
           sha: ${{ inputs.crysta-sha }}
           app-id: ${{ vars.ENHANTICA_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
       - name: Every test has one outcome
         run: |
           out="$PWD" parts="$RUNNER_TEMP/parts" aside=""
@@ -228,7 +228,8 @@ jobs:
           if-no-files-found: error
           overwrite: 'true'
 
-  # It holds the publisher's key and never the source: it only attaches what the qualification checked.
+  # It asks for a token that writes to this repository alone and never reads the source: it only attaches what
+  # the qualification checked.
   publish:
     needs: [pin, qualification]
     if: inputs.set == 'full' && github.ref == 'refs/heads/main'
@@ -251,8 +252,8 @@ jobs:
         id: token
         uses: actions/create-github-app-token@v2
         with:
-          app-id: ${{ vars.CRYSTA_PUBLISHER_APP_ID }}
-          private-key: ${{ secrets.CRYSTA_PUBLISHER_KEY }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_READ_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write

@@ -4,9 +4,10 @@
     python3 tools/check_recipe.py --base origin/main
 
 Every commit must descend from this repository's first commit, so no other history can be merged
-in, and may only hold the recipe's own files. The workflows must keep the two keys where they
-belong: each goes to the action that turns it into a token, in a job open to main alone, and a job
-that holds crysta's source saves no cache.
+in, and may only hold the recipe's own files. The workflows must keep the app's key where it
+belongs: it goes to the action that turns it into a token for one repository and one right, in a
+job open to main alone; the publishing job never fetches crysta's source, and a job that holds the
+source saves no cache.
 """
 
 from __future__ import annotations
@@ -26,8 +27,9 @@ RECIPE = re.compile(
 TOKEN = 'actions/create-github-app-token@'
 SOURCE = './.github/actions/crysta-source'
 STORE = './.github/actions/store'
-# Which environment holds each key.
-KEYS = {'CRYSTA_SOURCE_KEY': 'crysta-source', 'CRYSTA_PUBLISHER_KEY': 'release'}
+# The app's key, and the environments that hold it: one for reading the source, one for publishing.
+KEY = 'CRYSTA_READ_KEY'
+ENVIRONMENTS = ('crysta-source', 'release')
 # Not a key: GitHub's own token.
 OTHER = {'GITHUB_TOKEN'}
 SECRET = re.compile(r'\bsecrets\b(?:\s*\.\s*(\w+))?')
@@ -76,14 +78,14 @@ def key_problems(where: str, job: dict) -> list[str]:
                 continue
             step = steps[path[1]] if path[0] == 'steps' else {}
             uses = str(step.get('uses', ''))
-            if name not in KEYS:
+            if name != KEY:
                 found.append(f'{where}: reads a secret this repository does not name')
             elif path[2:] != ('with', 'private-key') or not (
-                uses.startswith(TOKEN) or (uses == SOURCE and name == 'CRYSTA_SOURCE_KEY')
+                uses.startswith(TOKEN) or (uses == SOURCE and environment != 'release')
             ):
                 found.append(f'{where}: {name} goes to something other than the token action')
-            elif environment != KEYS[name]:
-                found.append(f'{where}: {name} is read outside the environment {KEYS[name]}')
+            elif environment not in ENVIRONMENTS:
+                found.append(f'{where}: {name} is read outside {" and ".join(ENVIRONMENTS)}')
     return found
 
 
