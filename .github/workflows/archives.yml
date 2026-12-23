@@ -231,6 +231,8 @@ jobs:
           SHA: ${{ needs.resolve.outputs.sha }}
           # A failed test's message and traceback can quote crysta's tests or corpus.
           PYTEST_ADDOPTS: --tb=no -rN --disable-warnings
+          # Where the packer puts what its build read, for the check below.
+          SDK_PACK_READ: ${{ runner.temp }}/sdk-pack-read
         run: |
           out="$GITHUB_WORKSPACE/crysta-sdk-archives"
           mkdir -p "$out"
@@ -240,6 +242,21 @@ jobs:
           (cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --show-stats)
           [ "$sdk_status" -eq 0 ] || exit "$sdk_status"
           ls -l "$out"
+      # The macOS build read every file the compile jobs left to it (edi ADR-0153). A reused archive leaves no record
+      # of that: the job that built it, by its producer record, must have passed this step.
+      - name: Check the SDK build read the files left to it
+        if: matrix.platform == 'osx-arm64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REUSED: ${{ steps.have.outputs.sdk }}
+        run: |
+          if [ "$REUSED" = true ]; then
+            python3 recipe/tools/sdk_check_passed.py crysta-sdk-archives/crysta-sdk-osx-arm64.json
+          else
+            '${{ steps.sdk-python.outputs.python-path }}' tools/ci/portable_compile.py --project crysta \
+              --root "$RUNNER_TEMP/crysta" --built "$RUNNER_TEMP/sdk-pack-read" --on mac/arm
+          fi
       # crysta's tracked record holds its review history too; the SDK carries the public names alone.
       - name: Put the generated interface record into the SDK
         if: steps.have.outputs.sdk != 'true'
