@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: BSD-3-Clause
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -32,6 +36,16 @@ class Minimum(unittest.TestCase):
             said, asked = self.answer('ahead', **case)
             self.assertTrue(said, case)
             asked.assert_not_called()
+
+    def test_the_command_passes_only_an_accepted_commit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            gh = Path(folder) / 'gh'
+            for status, code in {'ahead': 0, 'identical': 0, 'behind': 1, 'diverged': 1}.items():
+                gh.write_text(f'#!/bin/sh\necho {status}\n', encoding='utf-8')
+                gh.chmod(0o755)
+                env = {**os.environ, 'PATH': f'{folder}{os.pathsep}{os.environ["PATH"]}'}
+                run = [sys.executable, edi_minimum.__file__, NEW]
+                self.assertEqual(subprocess.run(run, env=env, check=False).returncode, code, status)
 
     def test_runs_before_anything_of_edi_and_before_any_key(self):
         jobs = {'build.yml': 'pin', 'isodistort.yml': 'live'}
