@@ -118,6 +118,11 @@
     "steps": {
      "crysta's source, whose lines no later step prints or stores": {},
      "The crysta commit under test": {},
+     "Check the SDK build read the files left to it": {
+      "if": [
+       "matrix.platform == 'osx-arm64'"
+      ]
+     },
      "The SDK's producer record": {},
      "Index the SDK by its commit and recipe": {}
     },

@@ -242,12 +242,22 @@ jobs:
           (cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --show-stats)
           [ "$sdk_status" -eq 0 ] || exit "$sdk_status"
           ls -l "$out"
-      # The built SDK read every file the compile jobs left to macOS (edi ADR-0153).
+      # The macOS build read every file the compile jobs left to it (edi ADR-0153). A reused archive leaves no record
+      # of that: the run that built it must have passed this step.
       - name: Check the SDK build read the files left to it
-        if: steps.have.outputs.sdk != 'true' && matrix.platform == 'osx-arm64'
+        if: matrix.platform == 'osx-arm64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REUSED: ${{ steps.have.outputs.sdk }}
+          PRODUCER: ${{ steps.earlier.outputs.producer }}
         run: |
-          '${{ steps.sdk-python.outputs.python-path }}' tools/ci/portable_compile.py --project crysta \
-            --root "$RUNNER_TEMP/crysta" --built "$RUNNER_TEMP/sdk-pack-read" --on mac/arm
+          if [ "$REUSED" = true ]; then
+            python3 recipe/tools/sdk_check_passed.py "$PRODUCER"
+          else
+            '${{ steps.sdk-python.outputs.python-path }}' tools/ci/portable_compile.py --project crysta \
+              --root "$RUNNER_TEMP/crysta" --built "$RUNNER_TEMP/sdk-pack-read" --on mac/arm
+          fi
       # crysta's tracked record holds its review history too; the SDK carries the public names alone.
       - name: Put the generated interface record into the SDK
         if: steps.have.outputs.sdk != 'true'
