@@ -5,9 +5,9 @@
 
 Every commit must descend from this repository's first commit, so no other history can be merged
 in, and may only hold the recipe's own files. The workflows must keep the app's key where it
-belongs: it goes to the action that turns it into a token for one repository and one right, in a
-job open to main alone; the publishing job never fetches crysta's source, and a job that holds the
-source saves no cache.
+belongs: it goes to one fixed commit of the action that turns it into a token for one repository
+and one right, in a job open to main alone; the publishing job never fetches crysta's source, and a
+job that holds the source saves no cache.
 """
 
 from __future__ import annotations
@@ -24,7 +24,9 @@ RECIPE = re.compile(
     r'README\.md|LICENSE|\.gitignore|required-steps\.json'
     r'|\.github/workflows/[\w-]+\.yml|tools/[\w-]+\.(py|sh|toml)'
 )
-TOKEN = 'actions/create-github-app-token@'
+TOKENS = 'actions/create-github-app-token@'
+# The one commit of that action that may receive the key: v2.2.2. A tag can be moved.
+TOKEN = TOKENS + 'fee1f7d63c2ff003460e3d139729b119787bc349'
 SOURCE = './.github/actions/crysta-source'
 STORE = './.github/actions/store'
 # The app's key, its environment, and the one job that may ask for a token that writes.
@@ -82,9 +84,11 @@ def key_problems(where: str, job: dict) -> list[str]:
             if name != KEY:
                 found.append(f'{where}: reads a secret this repository does not name')
             elif path[2:] != ('with', 'private-key') or not (
-                uses.startswith(TOKEN) or (uses == SOURCE and where != PUBLISH)
+                uses == TOKEN or (uses == SOURCE and where != PUBLISH)
             ):
-                found.append(f'{where}: {name} goes to something other than the token action')
+                found.append(
+                    f'{where}: {name} goes to something other than the pinned token action'
+                )
             elif environment != ENVIRONMENT:
                 found.append(f'{where}: {name} is read outside the environment {ENVIRONMENT}')
     return found
@@ -93,7 +97,7 @@ def key_problems(where: str, job: dict) -> list[str]:
 def token_problems(where: str, job: dict) -> list[str]:
     found = []
     for step in job.get('steps') or []:
-        if not str(step.get('uses', '')).startswith(TOKEN):
+        if not str(step.get('uses', '')).startswith(TOKENS):
             continue
         given = step.get('with') or {}
         rights = {key: value for key, value in given.items() if key.startswith('permission-')}

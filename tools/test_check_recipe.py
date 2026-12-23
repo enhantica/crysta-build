@@ -10,7 +10,7 @@ from pathlib import Path
 import check_recipe
 
 READ = {
-    'uses': 'actions/create-github-app-token@v2',
+    'uses': check_recipe.TOKEN,
     'with': {
         'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ env.CRYSTA_SOURCE }}',
@@ -22,7 +22,7 @@ FETCH = {
     'with': {'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}'},
 }
 PUBLISH = {
-    'uses': 'actions/create-github-app-token@v2',
+    'uses': check_recipe.TOKEN,
     'with': {
         'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ github.event.repository.name }}',
@@ -52,6 +52,16 @@ class Keys(unittest.TestCase):
         cases = {
             'a build step with the key': found({'run': 'make', 'env': {'KEY': key}}),
             'a job-wide key': found(env={'KEY': key}),
+            'a tag of the token action': found({**READ, 'uses': check_recipe.TOKENS + 'v2'}),
+            'another commit of the token action': found(
+                {**READ, 'uses': check_recipe.TOKENS + '0' * 40}
+            ),
+            'the pinned commit of another action': found(
+                {**READ, 'uses': check_recipe.TOKEN.replace('actions/', 'someone/')}
+            ),
+            'a short commit of the token action': found(
+                {**READ, 'uses': check_recipe.TOKEN[:-33]}
+            ),
             'another environment': found(READ, environment='release'),
             'no environment': found(READ, environment=None),
             'the source in the publishing job': found(PUBLISH, FETCH, of='publish'),

@@ -32,7 +32,8 @@ jobs:
         # Every script after crysta's source arrives prints through the output filter (ADR-0083).
         shell: python3 tools/ci/public_log.py {0}
     steps:
-      - uses: actions/checkout@v5
+      # Its default token can write here, so it is one fixed commit.
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           repository: enhantica/edi
           ref: dev
@@ -42,7 +43,7 @@ jobs:
             !/tests/
             !/docs/
             !/website/
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
         with:
           path: recipe
       - name: The crysta commit the app is built against

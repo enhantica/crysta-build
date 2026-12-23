@@ -90,7 +90,7 @@ jobs:
           grep -qwF -- "$CRYSTA_SOURCE" <<<"$said" || { echo "edi $EDI_SHA does not read CRYSTA_SOURCE" >&2; exit 1; }
       - name: Mint a crysta read token
         id: token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ vars.ENHANTICA_APP_ID }}
           private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
@@ -250,7 +250,7 @@ jobs:
           path: release
       - name: Mint the publisher's token
         id: token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349  # v2.2.2
         with:
           app-id: ${{ vars.ENHANTICA_APP_ID }}
           private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
