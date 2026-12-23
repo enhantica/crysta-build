@@ -12,28 +12,28 @@ import check_recipe
 READ = {
     'uses': 'actions/create-github-app-token@v2',
     'with': {
-        'private-key': '${{ secrets.CRYSTA_READ_KEY }}',
+        'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ env.CRYSTA_SOURCE }}',
         'permission-contents': 'read',
     },
 }
 FETCH = {
     'uses': './.github/actions/crysta-source',
-    'with': {'private-key': '${{ secrets.CRYSTA_READ_KEY }}'},
+    'with': {'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}'},
 }
 PUBLISH = {
     'uses': 'actions/create-github-app-token@v2',
     'with': {
-        'private-key': '${{ secrets.CRYSTA_READ_KEY }}',
+        'private-key': '${{ secrets.CRYSTA_SOURCE_KEY }}',
         'repositories': '${{ github.event.repository.name }}',
         'permission-contents': 'write',
     },
 }
 
 
-def found(*steps, environment='crysta-source', name='build.yml', **job):
+def found(*steps, environment='crysta-source', name='build.yml', of='one', **job):
     job = {'environment': environment, 'steps': list(steps), **job}
-    return check_recipe.workflow_problems(name, {'jobs': {'one': job}})
+    return check_recipe.workflow_problems(name, {'jobs': {of: job}})
 
 
 def token(**changes):
@@ -45,20 +45,25 @@ class Keys(unittest.TestCase):
         self.assertEqual(found(READ, FETCH), [])
 
     def test_accepts_the_publishing_token(self):
-        self.assertEqual(found(PUBLISH, environment='release'), [])
+        self.assertEqual(found(PUBLISH, of='publish'), [])
 
     def test_refuses(self):
-        key = '${{ secrets.CRYSTA_READ_KEY }}'
+        key = '${{ secrets.CRYSTA_SOURCE_KEY }}'
         cases = {
             'a build step with the key': found({'run': 'make', 'env': {'KEY': key}}),
             'a job-wide key': found(env={'KEY': key}),
             'another environment': found(READ, environment='release'),
             'no environment': found(READ, environment=None),
-            'the source in the publishing job': found(PUBLISH, FETCH, environment='release'),
+            'the source in the publishing job': found(PUBLISH, FETCH, of='publish'),
+            'a source token in the publishing job': found(PUBLISH, READ, of='publish'),
             'a publishing token for the source': found(
-                token(**{'permission-contents': 'write'}), environment='release'
+                token(**{'permission-contents': 'write'}), of='publish'
             ),
-            'a publishing token beside the source': found(PUBLISH),
+            'a publishing token in another job': found(PUBLISH),
+            'a publishing job of another workflow': found(PUBLISH, of='publish', name='tests.yml'),
+            'a publishing job in another environment': found(
+                PUBLISH, of='publish', environment='release'
+            ),
             'a write right': found(token(**{'permission-contents': 'write'})),
             'a second right': found(token(**{'permission-issues': 'read'})),
             'a second repository': found(token(repositories='${{ env.CRYSTA_SOURCE }},edi')),

@@ -27,9 +27,10 @@ RECIPE = re.compile(
 TOKEN = 'actions/create-github-app-token@'
 SOURCE = './.github/actions/crysta-source'
 STORE = './.github/actions/store'
-# The app's key, and the environments that hold it: one for reading the source, one for publishing.
-KEY = 'CRYSTA_READ_KEY'
-ENVIRONMENTS = ('crysta-source', 'release')
+# The app's key, its environment, and the one job that may ask for a token that writes.
+KEY = 'CRYSTA_SOURCE_KEY'
+ENVIRONMENT = 'crysta-source'
+PUBLISH = 'build.yml/publish'
 # Not a key: GitHub's own token.
 OTHER = {'GITHUB_TOKEN'}
 SECRET = re.compile(r'\bsecrets\b(?:\s*\.\s*(\w+))?')
@@ -81,11 +82,11 @@ def key_problems(where: str, job: dict) -> list[str]:
             if name != KEY:
                 found.append(f'{where}: reads a secret this repository does not name')
             elif path[2:] != ('with', 'private-key') or not (
-                uses.startswith(TOKEN) or (uses == SOURCE and environment != 'release')
+                uses.startswith(TOKEN) or (uses == SOURCE and where != PUBLISH)
             ):
                 found.append(f'{where}: {name} goes to something other than the token action')
-            elif environment not in ENVIRONMENTS:
-                found.append(f'{where}: {name} is read outside {" and ".join(ENVIRONMENTS)}')
+            elif environment != ENVIRONMENT:
+                found.append(f'{where}: {name} is read outside the environment {ENVIRONMENT}')
     return found
 
 
@@ -96,7 +97,7 @@ def token_problems(where: str, job: dict) -> list[str]:
             continue
         given = step.get('with') or {}
         rights = {key: value for key, value in given.items() if key.startswith('permission-')}
-        if job.get('environment') == 'release':
+        if where == PUBLISH:
             asked, right = '${{ github.event.repository.name }}', {'permission-contents': 'write'}
         else:
             asked, right = '${{ env.CRYSTA_SOURCE }}', {'permission-contents': 'read'}
