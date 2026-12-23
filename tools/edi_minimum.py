@@ -30,4 +30,4 @@ def problem(sha: str, minimum: str = MINIMUM) -> str:
 
 
 if __name__ == '__main__':
-    sys.exit(problem(*sys.argv[1:2] or ['']))
+    sys.exit(problem(*sys.argv[1:2] or ['']) or 0)  # an empty string would exit 1
