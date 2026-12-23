@@ -1,0 +1,28 @@
+# Judges a change of the recipe by main's own check. GitHub takes this file and the checkout from main, never from the
+# pull request, so a change cannot alter what judges it. The change is fetched as data and nothing of it runs. There is no
+# environment and no secret here. tools/check_recipe.py holds this workflow's one allowed form.
+name: Judge
+
+on:
+  pull_request_target:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  judge:
+    name: judged by main
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: The change, by main's own check
+        env:
+          CHANGE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git fetch --quiet --no-tags origin "$CHANGE"
+          python3 -I tools/check_recipe.py --base HEAD --change "$CHANGE"

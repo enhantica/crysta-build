@@ -1,0 +1,1232 @@
+name: crysta
+
+# crysta's own checks and tests on one crysta commit (edi ADR-0083), called by build.yml alone (ADR-0147). Each job
+# fetches crysta itself through .github/actions/crysta-source; from then on every script runs under
+# tools/ci/public_log.py, and each crysta command prints only its findings, by file, line and check name
+# (recipe/tools/crysta_findings.py). Nothing a job stores holds the source (.github/actions/store).
+#
+# `linux` asks for the whole Linux suite and `macos` adds the macOS one, which leaves out crysta's nightly
+# Python group and its seeded series: every macOS nightly part was cut at its limit. `wheels` builds the wheels alone.
+
+on:
+  workflow_call:
+    inputs:
+      crysta-sha:
+        description: The crysta commit under test, 40 hex
+        required: true
+        type: string
+      edi-sha:
+        description: The edi commit whose shared tools the jobs use, 40 hex
+        required: true
+        type: string
+      linux:
+        description: Run the Linux suite
+        type: boolean
+        default: false
+      macos:
+        description: Run the macOS suite too
+        type: boolean
+        default: false
+      wheels:
+        description: Build the wheels
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  # The private source repository's name, so a rename changes no workflow (ADR-0148).
+  CRYSTA_SOURCE: ${{ vars.CRYSTA_SOURCE }}
+
+jobs:
+  plan:
+    timeout-minutes: 3
+    runs-on: ubuntu-24.04
+    outputs:
+      python_full: ${{ steps.plan.outputs.python_full }}
+      macos_full: ${{ steps.plan.outputs.macos_full }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+          sparse-checkout: tools/ci
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: The Python suite's parts on each platform
+        id: plan
+        env:
+          SHA: ${{ inputs.crysta-sha }}
+        run: |
+          set -euo pipefail
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "crysta-sha must be a full 40-hex commit, not '$SHA'" >&2; exit 1; }
+          echo "python_full=$(python3 tools/ci/ci_shard.py crysta Linux nightly others)" >> "$GITHUB_OUTPUT"
+          python=$(python3 tools/ci/ci_shard.py crysta macOS others)
+          echo "macos_full=[${python:1:${#python}-2},{\"check\":\"cpp\"},{\"check\":\"lto\"}]" >> "$GITHUB_OUTPUT"
+
+  checks:
+    timeout-minutes: 297
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: checks · ${{ matrix.platform }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.macos && '[{"platform":"Linux","runner":"ubuntu-24.04","sdk":"linux-64","environments":"cpp-ci lint lint-docs-ci"},{"platform":"macOS","runner":"macos-15","sdk":"osx-arm64","environments":"cpp-ci lint"}]' || '[{"platform":"Linux","runner":"ubuntu-24.04","sdk":"linux-64","environments":"cpp-ci lint lint-docs-ci"}]') }}
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      CMAKE_GENERATOR: ${{ matrix.platform == 'macOS' && 'Ninja' || 'Unix Makefiles' }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /*
+            !/tests/
+            !/docs/
+            !/website/
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: This run's crysta SDK, for the consumer smoke
+        timeout-minutes: 160
+        uses: ./.github/actions/crysta-sdk
+        with:
+          platform: ${{ matrix.sdk }}
+      # The CI evidence reads one receipt per job that consumes the SDK.
+      - name: The SDK this job consumes
+        shell: bash
+        run: python3 tools/ci/crysta_sdk.py receipt --sha "$CRYSTA_SHA" --platform ${{ matrix.sdk }}
+      - &source
+        name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ inputs.crysta-sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          # crysta's tests read its history, branches and tags, as its own CI checks it out.
+          full-history: 'true'
+      - &subject
+        name: The crysta commit under test
+        run: python3 tools/ci/crysta_subject.py --sha "$CRYSTA_SHA"
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: ${{ matrix.environments }}
+          cache: false
+          install: false
+      # Before the install: installing the locked environment compiles crysta itself, which the later build reuses.
+      - &ccache-env
+        name: Point the compiler cache at the runner
+        id: ccache
+        run: |
+          # One compile job per core, at most one per 2 GB of free memory, unless the runner sets it.
+          jobs="$(getconf _NPROCESSORS_ONLN)"
+          if [ -r /proc/meminfo ]; then
+            memory="$(awk '/^MemAvailable:/ { print int($2 / 2097152) }' /proc/meminfo)"
+            if [ "$memory" -ge 1 ] && [ "$memory" -lt "$jobs" ]; then jobs="$memory"; fi
+          fi
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/crysta-ccache"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_MAXSIZE=2G"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=${CMAKE_BUILD_PARALLEL_LEVEL:-$jobs}"
+          } >> "$GITHUB_ENV"
+          python3 -c 'import hashlib, os, pathlib; print("lock=" + hashlib.sha256((pathlib.Path(os.environ["RUNNER_TEMP"]) / "crysta/pixi.lock").read_bytes()).hexdigest())' >> "$GITHUB_OUTPUT"
+      - name: Install crysta's environments
+        env:
+          CRYSTA_ENVS: ${{ matrix.environments }}
+        run: |
+          for environment in $CRYSTA_ENVS; do
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/install-$environment.log" -- \
+              pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e "$environment" --frozen
+          done
+      - name: Spike-import guard
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/no_src_spike_import.log" -- \
+            python3 tools/checks/no_src_spike_import.py
+      - name: No-logging-in-parallel guard
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/no_log_in_parallel.log" -- \
+            python3 tools/checks/no_log_in_parallel.py
+      - name: One entity-path composition
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/entity_path_convention.log" -- \
+            python3 tools/checks/entity_path_convention.py
+      - name: Keyed item fields all exchanged
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/keyed_swap_completeness.log" -- \
+            python3 tools/checks/keyed_swap_completeness.py
+      - name: One write boundary
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/write_boundary.log" -- \
+            pixi run -e cpp-ci python tools/checks/write_boundary.py
+      - name: Computed-unit inputs classified and walked
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/computed_inputs.log" -- \
+            pixi run -e cpp-ci python tools/checks/computed_inputs.py
+      - name: One column table for every category
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/category_census.log" -- \
+            pixi run -e cpp-ci python tools/checks/category_census.py
+      - name: Token fields resolved through the vocabulary table
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/token_consumers.log" -- \
+            python3 tools/checks/token_consumers.py
+      - name: Each descent reads the same as id, label and guide entry
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/descent_names.log" -- \
+            python3 tools/checks/descent_names.py
+      - name: Symmetry operators keep the one-digit symmetry code
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/symop_shift_bound.log" -- \
+            python3 tools/checks/symop_shift_bound.py
+      - name: C++ that every compiler accepts
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/cpp_portability.log" -- \
+            python3 tools/checks/cpp_portability.py
+      - name: MAGNDATA examples carry their terms
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/magnetic_examples.log" -- \
+            python3 tools/checks/magnetic_examples.py
+      - name: Parameter dictionary sync
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/dictionary_sync.log" -- \
+            pixi run -e cpp-ci python tools/checks/dictionary_sync.py --check
+      - name: Build C++ extension + CLI
+        if: ${{ !cancelled() }}
+        env:
+          SKBUILD_CMAKE_DEFINE: CRYSTA_REQUIRE_SIMD=ON
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      - name: Report the perf configuration
+        if: ${{ !cancelled() }}
+        run: cd "$RUNNER_TEMP/crysta" && build/crysta --perf-info
+      - name: warnings-as-errors build
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-werror.log" -- \
+            pixi run -e cpp-ci cpp-werror
+      # On macOS crysta's clang-tidy and cppcheck are steps of this job, as in crysta's own CI, which
+      # saves macOS runners; Linux runs them as jobs of their own.
+      - name: clang-tidy
+        if: ${{ (!cancelled() && matrix.platform == 'macOS') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run clang-tidy "$RUNNER_TEMP/findings/tidy.log" -- \
+            pixi run -e lint python "$GITHUB_WORKSPACE/recipe/tools/crysta_tidy_part.py" 1/1 .
+      - name: cppcheck
+        if: ${{ (!cancelled() && matrix.platform == 'macOS') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run cppcheck "$RUNNER_TEMP/findings/cppcheck.log" -- pixi run -e cpp-ci cpp-cppcheck
+      - name: clang-format
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-format-check.log" -- \
+            pixi run -e lint cpp-format-check
+      - name: Sanitizer-guard negative control (configure-only)
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/sanitize-guard-control.log" -- \
+            pixi run -e cpp-ci sanitize-guard-control
+      - name: Unit coverage, PR subset (clang -O0 + LLVM)
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci bash tools/ci/cpp-coverage-unit.sh
+      - name: LTO premise (configure-only, fail-closed IPO probe)
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/lto-premise.log" -- \
+            pixi run -e cpp-ci bash tools/ci/_lto_premise.sh
+      - name: Boundary guard — empty grid raises ValueError
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/boundary-guard.log" -- \
+            pixi run -e cpp-ci python tools/ci/_boundary_guard.py
+      - name: Contract checks (vocabulary, corpus, Python surface, nav, unit tier)
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          status=0
+          for task in cli-vocabulary-check corpus-validate python-surface-check nav-check unit-coverage-audit vector-kernels-check; do
+            echo "contract: $task"
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/contract-$task.log" -- \
+              pixi run -e cpp-ci "$task" || status=1
+          done
+          tree=$(dirname "$(readlink -f build/crysta)")
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/magnetic-witnesses.log" -- \
+            pixi run -e cpp-ci bash tools/ci/magnetic-witnesses.sh "$tree" || status=1
+          exit "$status"
+      - name: Runtime-manifest equality audit
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/per-pr-audit.log" -- \
+            pixi run -e cpp-ci per-pr-audit
+      - name: Python-surface coverage of the unit tier
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/py-surface-cov-unit.log" -- \
+            pixi run -e cpp-ci --skip-deps py-surface-cov-unit
+      - name: ruff lint + format (gating)
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        env:
+          # ruff's full format shows the source around each finding.
+          RUFF_OUTPUT_FORMAT: concise
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run ruff "$RUNNER_TEMP/findings/ruff.log" -- \
+            pixi run -e lint-docs-ci check
+      - name: docs build --strict (gating)
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/docs-build.log" -- \
+            pixi run -e lint-docs-ci docs-build
+      # The smoke maps a user namespace, which Ubuntu 24.04 refuses to unprivileged users by default.
+      - name: Let the smoke map its user namespace
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: SDK consumer smoke (find_package + crysta --perf-info)
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/sdk-smoke.log" -- \
+            pixi run -e cpp-ci bash tools/ci/sdk-smoke/run.sh "$CRYSTA_SDK_ARCHIVES" "${{ matrix.sdk }}"
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --show-stats
+  tidy:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    # One run over every file: run-clang-tidy takes all the runner's cores. In parts each runner
+    # spent most of its time installing and building, not checking.
+    name: tidy · Linux
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: cpp-ci lint
+          cache: false
+          install: false
+      - *ccache-env
+      - name: Install crysta's environments
+        env:
+          CRYSTA_ENVS: cpp-ci lint
+        run: |
+          for environment in $CRYSTA_ENVS; do
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/install-$environment.log" -- \
+              pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e "$environment" --frozen
+          done
+      - name: The build tree clang-tidy reads
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-werror.log" -- \
+            pixi run -e cpp-ci cpp-werror
+      - name: clang-tidy
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run clang-tidy "$RUNNER_TEMP/findings/tidy.log" -- \
+            pixi run -e lint python "$GITHUB_WORKSPACE/recipe/tools/crysta_tidy_part.py" 1/1 .
+
+  # The files changed since the crysta commit edi pins compile with Clang and libc++, and with MSVC (edi ADR-0153).
+  portable:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: compile · ${{ matrix.platform }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Linux
+            runner: ubuntu-24.04
+          - platform: Windows
+            runner: windows-2022
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 150  # new; no green run yet
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      CMAKE_GENERATOR: Ninja
+    steps:
+      - name: Enable long paths on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.longpaths true
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: Set up the Windows compiler
+        if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          toolset: '14.44'
+      # What edi took last is the commit to compare with. The commit itself, or none, compiles every source.
+      - name: The crysta commit edi pins
+        id: base
+        shell: bash
+        run: |
+          sha=$(python3 tools/ci/crysta_sdk.py pins pixi.toml)
+          echo "the change from crysta $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - *source
+      - *subject
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: portable
+          cache: false
+          install: false
+      - name: Install crysta's compilers
+        run: |
+          python3 recipe/tools/crysta_findings.py run quiet "$RUNNER_TEMP/findings/install-portable.log" -- \
+            pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e portable --frozen
+      - name: Compile the changed C++
+        env:
+          BASE: ${{ steps.base.outputs.sha }}
+        run: |
+          python3 recipe/tools/crysta_findings.py --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/portable.log" -- \
+            pixi run --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e portable --frozen \
+            python "$GITHUB_WORKSPACE/tools/ci/portable_compile.py" --project crysta --base "$BASE" \
+            --root "$RUNNER_TEMP/crysta" --work "$RUNNER_TEMP/crysta/build/portable"
+
+  python-full-cache:
+    name: Prepare Linux Python compiler cache
+    timeout-minutes: 150
+    needs: plan
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      inputs.linux
+    environment: crysta-source
+    runs-on: ubuntu-22.04
+    concurrency:
+      group: crysta-python-full-ubuntu22-${{ inputs.crysta-sha }}
+      cancel-in-progress: false
+      queue: max
+    outputs:
+      artifact: ${{ steps.cache-artifact.outputs.name }}
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env: &python-full-env
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      SKBUILD_CMAKE_DEFINE: CRYSTA_REQUIRE_SIMD=ON
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      # Ubuntu 22.04's own Python is 3.10, and edi's tools read TOML with tomllib.
+      - &python-full-python
+        name: Set up Python for edi's tools
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - *source
+      - *subject
+      - &pixi-cpp
+        name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ runner.temp }}/crysta/pixi.toml
+          environments: cpp-ci
+          cache: false
+          install: false
+      - *ccache-env
+      - &python-full-cache-root
+        name: Use the same compiler cache root in each Python job
+        run: echo "CCACHE_BASEDIR=$RUNNER_TEMP/crysta" >> "$GITHUB_ENV"
+      - name: Install the locked compiler environment
+        run: |
+          python3 recipe/tools/crysta_findings.py run quiet "$RUNNER_TEMP/findings/install-cache.log" -- \
+            pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --frozen
+      - name: Prepare the numerical suite dependencies once
+        env:
+          CRYSTA_PYTEST_GROUP: nightly
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_tasks.py" --root "$PWD" --findings "$RUNNER_TEMP/findings" \
+            --dependencies-only cpp-ci suite-coverage
+      - name: Name this attempt's cache artifact
+        id: cache-artifact
+        run: echo "name=crysta-python-full-cache-$CRYSTA_SHA-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      # Share the completed cache within the run.
+      - name: Keep the prepared compiler objects for the shards
+        uses: ./.github/actions/store
+        with:
+          ccache: &python-full-cache-check pixi run --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --as-is --skip-deps python
+          path: ${{ runner.temp }}/crysta-ccache
+          artifact: ${{ steps.cache-artifact.outputs.name }}
+          retention-days: 7
+          if-no-files-found: error
+          compression-level: '0'
+  python-full:
+    timeout-minutes: 60
+    needs: [plan, python-full-cache]
+    if: >-
+      ${{ !cancelled() && needs.plan.result == 'success' &&
+          needs.python-full-cache.result == 'success' &&
+          github.ref == 'refs/heads/main' &&
+          inputs.linux }}
+    name: python full · Linux · ${{ matrix.group }} ${{ matrix.shard }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      # Only the files of crysta's nightly group read the web observers and the SIMD witness, whose
+      # builds take minutes of each part, so the parts of the other files skip them.
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.python_full) }}
+    # Ubuntu 22.04, as crysta's own runners: its byte pins were taken with that release's C library.
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env: *python-full-env
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *python-full-python
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *python-full-cache-root
+      - name: Download this run's prepared Python compiler cache
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-full-cache.outputs.artifact }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - &install-cpp
+        name: Install crysta's environments
+        env:
+          CRYSTA_ENVS: cpp-ci
+        run: |
+          for environment in $CRYSTA_ENVS; do
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/install-$environment.log" -- \
+              pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e "$environment" --frozen
+          done
+      - name: Build C++ extension + CLI
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      # A smoke maps a user namespace, which Ubuntu 24.04 refuses to unprivileged users by default.
+      - name: Let the smoke map its user namespace
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Hidden numerical suite with coverage (Python tiers)
+        timeout-minutes: 45
+        env:
+          COVERAGE_CORE: sysmon
+          CRYSTA_PYTEST_GROUP: ${{ matrix.select }}
+          CRYSTA_PYTEST_SHARD: ${{ matrix.shard }}
+          CRYSTA_PYTEST_RECORD: ${{ runner.temp }}/findings/pytest.jsonl
+          # A failed test's message and traceback can quote crysta's tests or corpus. The temp root sits
+          # outside /tmp/pytest-of-*, which a crysta workflow step its tests run empties.
+          PYTEST_ADDOPTS: -p crysta_pytest --tb=no -rN --disable-warnings --basetemp=${{ runner.temp }}/crysta-pytest
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          export PYTHONPATH="$GITHUB_WORKSPACE/recipe/tools:$GITHUB_WORKSPACE/tools/ci${PYTHONPATH:+:$PYTHONPATH}"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_tasks.py" --root "$RUNNER_TEMP/crysta" --findings "$RUNNER_TEMP/findings" \
+            --record "$CRYSTA_PYTEST_RECORD" cpp-ci suite-coverage
+      - name: Compiler cache statistics
+        if: ${{ !cancelled() }}
+        run: cd "$RUNNER_TEMP/crysta" && pixi run -e cpp-ci --skip-deps ccache --show-stats
+      - name: Name this part's outcomes
+        id: outcomes
+        if: ${{ !cancelled() }}
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: echo "shard=${SHARD/\//-}" >> "$GITHUB_OUTPUT"
+      - name: Keep each test's outcome
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-python-outcomes-${{ matrix.group }}-${{ steps.outcomes.outputs.shard }}
+          # Its name has no attempt: a job run again replaces its own earlier record.
+          overwrite: 'true'
+          path: ${{ runner.temp }}/findings/pytest.jsonl
+          retention-days: 7
+          if-no-files-found: error
+
+  # The tests that need AVX-512, whole, on the first of six machines that has it. The qualification names them when none
+  # does, and a release at that commit is then refused.
+  avx512:
+    timeout-minutes: 60
+    needs: [plan, python-full-cache]
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: avx512 · Linux · ${{ matrix.try }}/6
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        try: [1, 2, 3, 4, 5, 6]
+    runs-on: ubuntu-22.04
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env: *python-full-env
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      # First: the machine check imports edi's tools, which need a newer Python than this runner's.
+      - name: Set up Python for edi's tools
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - id: machine
+        name: Whether this machine has AVX-512 and is the first
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: PYTHONPATH=tools/ci python3 recipe/tools/crysta_pin.py machine --sha "$CRYSTA_SHA" >> "$GITHUB_OUTPUT"
+      - name: crysta's source, whose lines no later step prints or stores
+        if: steps.machine.outputs.run == 'true'
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ inputs.crysta-sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          # crysta's tests read its history, branches and tags, as its own CI checks it out.
+          full-history: 'true'
+      - name: The crysta commit under test
+        if: steps.machine.outputs.run == 'true'
+        run: python3 tools/ci/crysta_subject.py --sha "$CRYSTA_SHA"
+      # A commit from before the mark has no such tests to run.
+      - id: marked
+        name: Whether crysta marks these tests
+        if: steps.machine.outputs.run == 'true'
+        run: |
+          if grep -q "'avx512:" "$RUNNER_TEMP/crysta/pyproject.toml"; then echo "run=true" >> "$GITHUB_OUTPUT"; fi
+      # On every machine; where the tests do not run, crysta's manifest is absent and edi's pin is read.
+      - name: Set up pixi for crysta
+        uses: ./.github/actions/setup-pixi
+        with:
+          manifest-path: ${{ steps.marked.outputs.run == 'true' && format('{0}/crysta/pixi.toml', runner.temp) || 'pixi.toml' }}
+          environments: cpp-ci
+          cache: false
+          install: false
+      - name: Point the compiler cache at the runner
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        id: ccache
+        run: |
+          {
+            echo "CCACHE_DIR=$RUNNER_TEMP/crysta-ccache"
+            echo "CCACHE_COMPILERCHECK=content"
+            echo "CCACHE_MAXSIZE=2G"
+          } >> "$GITHUB_ENV"
+          python3 -c 'import hashlib, os, pathlib; print("lock=" + hashlib.sha256((pathlib.Path(os.environ["RUNNER_TEMP"]) / "crysta/pixi.lock").read_bytes()).hexdigest())' >> "$GITHUB_OUTPUT"
+      - name: Use the same compiler cache root in each Python job
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        run: echo "CCACHE_BASEDIR=$RUNNER_TEMP/crysta" >> "$GITHUB_ENV"
+      - name: Download this run's prepared Python compiler cache
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.python-full-cache.outputs.artifact }}
+          path: ${{ runner.temp }}/crysta-ccache
+      - name: Install crysta's environments
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        env:
+          CRYSTA_ENVS: cpp-ci
+        run: |
+          for environment in $CRYSTA_ENVS; do
+            python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/install-$environment.log" -- \
+              pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e "$environment" --frozen
+          done
+      - name: Build C++ extension + CLI
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      # A smoke maps a user namespace, which Ubuntu 24.04 refuses to unprivileged users by default.
+      - name: Let the smoke map its user namespace
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        run: |
+          if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+      - name: Every test marked as needing AVX-512
+        if: steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true'
+        timeout-minutes: 45
+        env:
+          COVERAGE_CORE: sysmon
+          CRYSTA_PYTEST_MARK: avx512
+          CRYSTA_PYTEST_RECORD: ${{ runner.temp }}/findings/pytest.jsonl
+          # A failed test's message and traceback can quote crysta's tests or corpus. The temp root sits
+          # outside /tmp/pytest-of-*, which a crysta workflow step its tests run empties.
+          PYTEST_ADDOPTS: -p crysta_pytest --tb=no -rN --disable-warnings --basetemp=${{ runner.temp }}/crysta-pytest
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          export PYTHONPATH="$GITHUB_WORKSPACE/recipe/tools:$GITHUB_WORKSPACE/tools/ci${PYTHONPATH:+:$PYTHONPATH}"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_tasks.py" --root "$RUNNER_TEMP/crysta" --findings "$RUNNER_TEMP/findings" \
+            --record "$CRYSTA_PYTEST_RECORD" cpp-ci suite-coverage
+      - name: The machine's CPU flags
+        if: ${{ !cancelled() && steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true' }}
+        run: |
+          python3 - "$RUNNER_TEMP/findings/cpu_flags.json" <<'PYTHON'
+          import json, os, pathlib, sys
+          lines = pathlib.Path('/proc/cpuinfo').read_text(encoding='utf-8').splitlines()
+          flags = next(line.split(':')[1].split() for line in lines if line.startswith('flags'))
+          record = {
+              'commit': os.environ['CRYSTA_SHA'],
+              'cpu_flags': sorted(flags),
+              'run': os.environ['GITHUB_RUN_ID'],
+              'attempt': os.environ['GITHUB_RUN_ATTEMPT'],
+              # The runner and the time name the job execution that wrote it, for the release to check.
+              'runner': os.environ.get('RUNNER_NAME'),
+              'written': __import__('time').strftime('%Y-%m-%dT%H:%M:%SZ', __import__('time').gmtime()),
+          }
+          pathlib.Path(sys.argv[1]).write_text(json.dumps(record) + '\n', encoding='utf-8')
+          PYTHON
+      - name: Keep the outcomes and the CPU flags
+        if: ${{ !cancelled() && steps.machine.outputs.run == 'true' && steps.marked.outputs.run == 'true' }}
+        uses: ./.github/actions/store
+        with:
+          artifact: crysta-avx512-${{ inputs.crysta-sha }}
+          # Its name has no attempt: a job run again replaces its own earlier record.
+          overwrite: 'true'
+          path: |
+            ${{ runner.temp }}/findings/pytest.jsonl
+            ${{ runner.temp }}/findings/cpu_flags.json
+          retention-days: 7
+          if-no-files-found: error
+
+  # crysta's own thread and vector witnesses built for the browser; its Python suite runs the native ones.
+  browser-observers:
+    timeout-minutes: 120
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: browser observers
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - uses: ./.github/actions/setup-pixi
+        with:
+          environments: app
+      # Installed before crysta's source is on the runner.
+      - name: Install the WebAssembly toolchain
+        shell: bash
+        run: pixi run -e app wasm-toolchain
+      - *source
+      - *subject
+      - name: Check the parallel worker observers
+        run: pixi run -e app --skip-deps bash recipe/tools/crysta-browser-observers.sh threads "$RUNNER_TEMP/observers"
+      - name: Check the scalar and SIMD observers
+        if: ${{ !cancelled() }}
+        run: pixi run -e app --skip-deps bash recipe/tools/crysta-browser-observers.sh simd "$RUNNER_TEMP/observers"
+
+  edi-verification:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: edi verification
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      # The verification reads edi's tests, so this checkout is the whole pull-request head.
+      - uses: actions/checkout@v5
+        with:
+          repository: enhantica/edi
+          ref: ${{ inputs.edi-sha }}
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - name: Set up pixi for edi
+        uses: ./.github/actions/setup-pixi
+      - name: This run's crysta SDK, the package under test
+        uses: ./.github/actions/crysta-sdk
+        with:
+          platform: linux-64
+      - name: The SDK this job consumes
+        shell: bash
+        run: python3 tools/ci/crysta_sdk.py receipt --sha "$CRYSTA_SHA" --platform linux-64
+      - *source
+      - *subject
+      # This job runs edi's pixi and crysta's, and the A/B also its base's: the launcher runs the
+      # version each manifest pins.
+      - &launcher
+        name: Put the pixi launcher on PATH
+        run: |
+          mkdir -p "$RUNNER_TEMP/pixi-launcher"
+          cp tools/ci/pixi-launcher.sh "$RUNNER_TEMP/pixi-launcher/pixi"
+          chmod +x "$RUNNER_TEMP/pixi-launcher/pixi"
+          echo "$RUNNER_TEMP/pixi-launcher" >> "$GITHUB_PATH"
+      - *ccache-env
+      - *install-cpp
+      # edi's pinned route takes only the pinned commit; one offered before edi pins it is linked through
+      # CRYSTA_SDK_DIR.
+      - name: edi verification against this crysta
+        env:
+          EDI_DIR: ${{ github.workspace }}
+          CRYSTA_SDK_TARBALL_DIR: ${{ github.workspace }}/crysta-sdk-archives
+          # Each test's id and outcome, never a failure's message, which can quote crysta's corpus.
+          # crysta's script passes -q, which cancels -v, so the summary names each failed test:
+          # with --tb=no it lists the id alone.
+          PYTEST_ADDOPTS: -v --tb=no -rfE --disable-warnings
+        run: |
+          if ! grep -q "^CRYSTA_COMMIT = \"$CRYSTA_SHA\"" pixi.toml; then
+            export CRYSTA_SDK_DIR="$RUNNER_TEMP/crysta-sdk-unpacked"
+            mkdir -p "$CRYSTA_SDK_DIR"
+            tar -xzf "$CRYSTA_SDK_TARBALL_DIR/crysta-sdk-$CRYSTA_SHA-linux-64.tar.gz" -C "$CRYSTA_SDK_DIR"
+          fi
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$GITHUB_WORKSPACE" run check "$RUNNER_TEMP/findings/edi-verification.log" -- \
+            bash "$CRYSTA_SRC/tools/ci/edi-verification.sh"
+
+  cpp-full:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: cpp full · Linux · ${{ matrix.check }}
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [cpp, scalar, lto, seeded]
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: Build C++ extension + CLI
+        env:
+          SKBUILD_CMAKE_DEFINE: CRYSTA_REQUIRE_SIMD=ON
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      - name: Hidden numerical suite (cpp surface)
+        if: ${{ matrix.check == 'cpp' && !cancelled() }}
+        env:
+          COVERAGE_CORE: sysmon
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci cpp-test-merge
+      - name: Scalar fallback (CRYSTA_SLEEF=OFF) -Werror build + parity
+        if: ${{ matrix.check == 'scalar' && (!cancelled()) }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/scalar-fallback.log" -- \
+            pixi run -e cpp-ci bash tools/ci/_scalar_fallback.sh
+      - name: LTO correctness (-DCRYSTA_LTO=ON byte-identical build + parity)
+        if: ${{ matrix.check == 'lto' && (!cancelled()) }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/lto-correctness.log" -- \
+            pixi run -e cpp-ci bash tools/ci/_lto_correctness.sh
+      - name: Seeded series (slow cadence)
+        if: ${{ (!cancelled() && matrix.check == 'seeded') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/slow-seeded-series.log" -- \
+            pixi run -e cpp-ci --skip-deps slow-seeded-series
+
+  full-macos:
+    timeout-minutes: 90
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.macos
+    name: full · macOS · ${{ matrix.check || format('{0} {1}', matrix.group, matrix.shard) }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.macos_full) }}
+    runs-on: macos-15
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      CMAKE_GENERATOR: Ninja
+      CRYSTA_PYTEST_GROUP: ${{ matrix.select }}
+      CRYSTA_PYTEST_SHARD: ${{ matrix.shard }}
+    steps:
+      - name: Isolate the persistent runner's caches and cap native build parallelism
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          set -euo pipefail
+          available=$(df -Pk "$RUNNER_TEMP" | awk 'END {print $4}')
+          if [[ ! "$available" =~ ^[0-9]+$ ]] || [ "$available" -lt 16777216 ]; then
+            echo "The Mac mini needs 16 GiB free before starting the native check" >&2
+            exit 1
+          fi
+          mkdir -p "$RUNNER_TEMP/crysta-cache"
+          {
+            echo "XDG_CACHE_HOME=$RUNNER_TEMP/crysta-cache"
+            echo "PIXI_CACHE_DIR=$RUNNER_TEMP/crysta-cache/pixi"
+            echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/crysta-cache/rattler"
+            echo "CMAKE_BUILD_PARALLEL_LEVEL=2"
+            echo "CRYSTA_BUILD_JOBS=2"
+            echo "CTEST_PARALLEL_LEVEL=2"
+          } >> "$GITHUB_ENV"
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: Build C++ extension + CLI
+        env:
+          SKBUILD_CMAKE_DEFINE: CRYSTA_REQUIRE_SIMD=ON
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      - name: Hidden numerical suite (cpp surface)
+        if: ${{ matrix.check == 'cpp' }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci cpp-test-merge
+      - name: Hidden numerical suite with coverage (Python tiers)
+        timeout-minutes: 323
+        if: ${{ matrix.shard != '' && !cancelled() }}
+        env:
+          CRYSTA_PYTEST_RECORD: ${{ runner.temp }}/findings/pytest.jsonl
+          # A failed test's message and traceback can quote crysta's tests or corpus. The temp root sits
+          # outside /tmp/pytest-of-*, which a crysta workflow step its tests run empties.
+          PYTEST_ADDOPTS: -p crysta_pytest --tb=no -rN --disable-warnings --basetemp=${{ runner.temp }}/crysta-pytest
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          export PYTHONPATH="$GITHUB_WORKSPACE/recipe/tools:$GITHUB_WORKSPACE/tools/ci${PYTHONPATH:+:$PYTHONPATH}"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_tasks.py" --root "$RUNNER_TEMP/crysta" --findings "$RUNNER_TEMP/findings" \
+            --record "$CRYSTA_PYTEST_RECORD" cpp-ci suite-coverage
+      - name: LTO correctness (-DCRYSTA_LTO=ON byte-identical build + parity)
+        if: ${{ (!cancelled() && matrix.check == 'lto') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/lto-correctness.log" -- \
+            pixi run -e cpp-ci bash tools/ci/_lto_correctness.sh
+      - name: Clean generated files on the persistent runner
+        if: always() && runner.environment == 'self-hosted' && env.CRYSTA_SOURCE_LINE_LIST != ''
+        run: |
+          status=0
+          if [ -e "$GITHUB_WORKSPACE/.git" ]; then
+            git -C "$GITHUB_WORKSPACE" clean -ffdx || status=1
+          fi
+          rm -rf -- "${RUNNER_TEMP:?}/crysta" "$RUNNER_TEMP/crysta-cache" "$RUNNER_TEMP/crysta-ccache" "$RUNNER_TEMP/findings" || status=1
+          exit "$status"
+
+  cppcheck:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: cppcheck · Linux
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: cppcheck
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run cppcheck "$RUNNER_TEMP/findings/cppcheck.log" -- pixi run -e cpp-ci cpp-cppcheck
+
+  asan:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: ${{ matrix.name }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.macos && '[{"name":"asan · Linux","runner":"ubuntu-24.04","task":"cpp-asan"},{"name":"asan pool · Linux","runner":"ubuntu-24.04","task":"cpp-asan-pool"},{"name":"asan · macOS","runner":"macos-15","task":"cpp-asan"}]' || '[{"name":"asan · Linux","runner":"ubuntu-24.04","task":"cpp-asan"},{"name":"asan pool · Linux","runner":"ubuntu-24.04","task":"cpp-asan-pool"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      # Linux's libstdc++ has no container annotations, so this only matters on macOS.
+      ASAN_OPTIONS: detect_container_overflow=0
+      CMAKE_GENERATOR: ${{ startsWith(matrix.runner, 'macos') && 'Ninja' || 'Unix Makefiles' }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: ASan + UBSan
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci '${{ matrix.task }}'
+
+  release:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: release · Linux
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: Full Release suite (GCC -O3, every case)
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci bash tools/ci/cpp-test.sh --merge
+
+  performance:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: performance · ${{ matrix.platform }}
+    environment: crysta-source
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.macos && '[{"platform":"Linux","runner":"ubuntu-24.04"},{"platform":"macOS","runner":"macos-15"}]' || '[{"platform":"Linux","runner":"ubuntu-24.04"}]') }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+      CMAKE_GENERATOR: ${{ matrix.platform == 'macOS' && 'Ninja' || 'Unix Makefiles' }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      # The A/B compares with the engine of edi 26.18, which the source step lists and checks out beside.
+      - name: crysta's source, whose lines no later step prints or stores
+        uses: ./.github/actions/crysta-source
+        with:
+          sha: ${{ inputs.crysta-sha }}
+          app-id: ${{ vars.ENHANTICA_APP_ID }}
+          private-key: ${{ secrets.CRYSTA_SOURCE_KEY }}
+          base: ${{ matrix.part == '' && '31d0f0950d764af3b774997b8c664409941e3f6a' || '' }}
+      - *subject
+      # The pinned setup every job starts with; the launcher then serves crysta main's manifest too.
+      - *pixi-cpp
+      - *launcher
+      - *ccache-env
+      - *install-cpp
+      - name: Build the engine under test
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+          build/crysta --perf-info
+      # The base is built under its own manifest, with this commit's link script, as crysta did.
+      - name: A/B performance gate
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          work="$RUNNER_TEMP/ab"
+          mkdir -p "$work"
+          cp build/crysta "$work/dev-crysta"
+          echo "base: the engine of edi 26.18 at $CRYSTA_BASE_SHA"
+          (cd "$CRYSTA_BASE_SRC" && export CCACHE_DIR="$RUNNER_TEMP/crysta-base-ccache" \
+            && python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$CRYSTA_BASE_SRC" run build "$RUNNER_TEMP/findings/base-build.log" -- \
+              pixi run -e cpp-ci cpp-build \
+            && python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$CRYSTA_BASE_SRC" run build "$RUNNER_TEMP/findings/base-link.log" -- \
+              pixi run -e cpp-ci python "$CRYSTA_SRC/tools/build/link_crysta.py" \
+            && cp build/crysta "$work/release-crysta")
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run perf "$RUNNER_TEMP/findings/ab.log" -- \
+            pixi run -e cpp-ci python tools/bench/ab_perf.py --dev-bin "$work/dev-crysta" --release-bin "$work/release-crysta" --release-tree "$CRYSTA_BASE_SRC"
+  coverage:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.linux
+    name: coverage
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      - *pixi-cpp
+      - *ccache-env
+      - *install-cpp
+      - name: C++ unit coverage, gated at cpp_lines_min (clang -O0 + LLVM)
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run doctest "$RUNNER_TEMP/crysta/build" -- pixi run -e cpp-ci bash tools/ci/cpp-coverage-unit.sh
+      # The unit tier runs crysta's CLI, which the build makes.
+      - name: Build C++ extension + CLI
+        if: ${{ !cancelled() }}
+        env:
+          SKBUILD_CMAKE_DEFINE: CRYSTA_REQUIRE_SIMD=ON
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run build "$RUNNER_TEMP/findings/cpp-build.log" -- \
+            pixi run -e cpp-ci cpp-build
+      - name: Python surface coverage, gated at python_surface_min (unit tier)
+        if: ${{ !cancelled() }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/py-surface-cov-unit.log" -- \
+            pixi run -e cpp-ci --skip-deps py-surface-cov-unit
+
+  wheels:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && inputs.wheels
+    name: wheels · Linux
+    environment: crysta-source
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: python3 tools/ci/public_log.py {0}
+    env:
+      CRYSTA_SHA: ${{ inputs.crysta-sha }}
+    steps:
+      - *checkout
+      - uses: actions/checkout@v5
+        with:
+          path: recipe
+      - *source
+      - *subject
+      # Built to prove the wheels build; they are not stored.
+      - name: Build the wheels
+        run: |
+          python3 -m pip install --quiet 'cibuildwheel==3.4.1'
+          # cibuildwheel builds only a project inside the folder it runs in.
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" run quiet "$RUNNER_TEMP/findings/wheels.log" -- \
+            python3 -m cibuildwheel . --output-dir "$RUNNER_TEMP/wheels"
+          ls -l "$RUNNER_TEMP/wheels"
