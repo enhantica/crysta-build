@@ -14,7 +14,7 @@ import sys
 from crysta_recipe import gh
 
 # The merge into edi's dev that pinned every action the key goes to. All zeros accepts no commit.
-MINIMUM = '0' * 40
+MINIMUM = 'dbd81f5cfd67d4be83c270fc3523dd35739c3443'
 
 
 def problem(sha: str, minimum: str = MINIMUM) -> str:
