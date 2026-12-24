@@ -28,6 +28,10 @@ import time
 import zipfile
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import matrix_jobs
+
 # edi's plan, which tests.yml splits the suite by; this repository is checked out in a folder of edi's checkout.
 SHARDS = Path(__file__).resolve().parents[2] / 'tools/ci/ci-shards.json'
 PART = 'crysta / python full · Linux · {group} {k}/{n}'
@@ -74,7 +78,7 @@ def uploads(repo: str, job: dict) -> dict[int, str]:
 def latest(jobs: list[dict]) -> dict[str, dict]:
     """Each job name's latest execution: the highest attempt, then the newest job."""
     found: dict[str, dict] = {}
-    for job in jobs:
+    for job in matrix_jobs.without_replaced(jobs):
         key = (job.get('run_attempt') or 0, job.get('id') or 0)
         name = job.get('name', '')
         if name not in found or key > (found[name].get('run_attempt') or 0, found[name]['id']):

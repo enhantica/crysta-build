@@ -219,6 +219,12 @@ jobs:
           cd "$RUNNER_TEMP/crysta"
           python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/cpp_portability.log" -- \
             python3 tools/checks/cpp_portability.py
+      - name: One reader of the recorded fit
+        if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
+        run: |
+          cd "$RUNNER_TEMP/crysta"
+          python3 "$GITHUB_WORKSPACE/recipe/tools/crysta_findings.py" --root "$RUNNER_TEMP/crysta" run check "$RUNNER_TEMP/findings/fit_readers.log" -- \
+            python3 tools/checks/fit_readers.py
       - name: MAGNDATA examples carry their terms
         if: ${{ (!cancelled() && matrix.platform == 'Linux') }}
         run: |
@@ -810,7 +816,7 @@ jobs:
     name: edi verification
     environment: crysta-source
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 237  # up to 160 minutes of waiting for the SDK, then the work
     defaults:
       run:
         shell: python3 tools/ci/public_log.py {0}
@@ -828,6 +834,7 @@ jobs:
       - name: Set up pixi for edi
         uses: ./.github/actions/setup-pixi
       - name: This run's crysta SDK, the package under test
+        timeout-minutes: 160
         uses: ./.github/actions/crysta-sdk
         with:
           platform: linux-64
@@ -850,6 +857,7 @@ jobs:
       # edi's pinned route takes only the pinned commit; one offered before edi pins it is linked through
       # CRYSTA_SDK_DIR.
       - name: edi verification against this crysta
+        timeout-minutes: 60
         env:
           EDI_DIR: ${{ github.workspace }}
           CRYSTA_SDK_TARBALL_DIR: ${{ github.workspace }}/crysta-sdk-archives
