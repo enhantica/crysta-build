@@ -220,6 +220,11 @@
        "(!cancelled() && matrix.platform == 'Linux')"
       ]
      },
+     "One reader of the recorded fit": {
+      "if": [
+       "(!cancelled() && matrix.platform == 'Linux')"
+      ]
+     },
      "MAGNDATA examples carry their terms": {
       "if": [
        "(!cancelled() && matrix.platform == 'Linux')"
