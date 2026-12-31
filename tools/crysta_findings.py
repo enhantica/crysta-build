@@ -90,6 +90,11 @@ DOCTEST_TIMEOUT = re.compile(
 DOCTEST_EXCEPTION = re.compile(
     r'^.+:\d+: (?:ERROR|FATAL ERROR): test case (?P<kind>THREW exception|CRASHED):', re.MULTILINE
 )
+# A failed assertion quotes the source, so only its place is kept.
+DOCTEST_CHECK = re.compile(
+    r'^(?P<file>[^\n]+):(?P<line>\d+): (?:ERROR|FATAL ERROR): (?!test case)', re.MULTILINE
+)
+DOCTEST_FAILED = re.compile(r'^\[doctest\] test cases:.*?\b(?P<failed>\d+) failed', re.MULTILINE)
 
 
 def relative(path: str, root: Path | None) -> str:
@@ -179,18 +184,26 @@ def doctest(folder: Path, since: float = 0.0) -> list[str]:
 
 
 def doctest_console(log: Path) -> list[str]:
-    """Report case-level failures from sanitizer runs that use doctest's console reporter."""
-    found = []
+    """Each failed case of a sanitizer run, which uses doctest's console reporter."""
+    found, cases = [], set()
     text = log.read_text(encoding='utf-8', errors='replace')
     for block in DOCTEST_SEPARATOR.split(text)[1:]:
         if not (case := DOCTEST_LOCATION.match(block)):
             continue
         where = f'{Path(case["file"]).name}:{case["line"]}'
+        before = len(found)
+        if checks := list(DOCTEST_CHECK.finditer(block)):
+            places = dict.fromkeys(f'{Path(c["file"]).name}:{c["line"]}' for c in checks)
+            found.append(f'{where} checks {" ".join(places)}')
         if timeout := DOCTEST_TIMEOUT.search(block):
             found.append(f'{where} time limit exceeded ({timeout["limit"]} s)')
         if exception := DOCTEST_EXCEPTION.search(block):
             found.append(f'{where} test case {exception["kind"].lower()}')
-    return found
+        if len(found) > before:
+            cases.add(where)
+    if (summary := DOCTEST_FAILED.search(text)) and int(summary['failed']) > len(cases):
+        found.append(f'{int(summary["failed"]) - len(cases)} more failed case(s), not recognized')
+    return list(dict.fromkeys(found))
 
 
 def pytest(report: Path) -> tuple[list[str], Counter]:
