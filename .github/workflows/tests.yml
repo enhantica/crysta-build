@@ -884,7 +884,7 @@ jobs:
         check: [cpp, scalar, lto, seeded]
     environment: crysta-source
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 120  # without a compiler cache it reached 60 minutes while compiling
     defaults:
       run:
         shell: python3 tools/ci/public_log.py {0}
@@ -1059,7 +1059,7 @@ jobs:
       matrix:
         include: ${{ fromJSON(inputs.macos && '[{"name":"asan · Linux","runner":"ubuntu-24.04","task":"cpp-asan"},{"name":"asan pool · Linux","runner":"ubuntu-24.04","task":"cpp-asan-pool"},{"name":"asan · macOS","runner":"macos-15","task":"cpp-asan"}]' || '[{"name":"asan · Linux","runner":"ubuntu-24.04","task":"cpp-asan"},{"name":"asan pool · Linux","runner":"ubuntu-24.04","task":"cpp-asan-pool"}]') }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 150  # two compile jobs on Linux; not measured with them yet
     defaults:
       run:
         shell: python3 tools/ci/public_log.py {0}
@@ -1067,6 +1067,8 @@ jobs:
       CRYSTA_SHA: ${{ inputs.crysta-sha }}
       # Linux's libstdc++ has no container annotations, so this only matters on macOS.
       ASAN_OPTIONS: detect_container_overflow=0
+      # With the sanitizers one file takes up to 5 GB to compile, and Linux's runner has 16 GB: two at a time.
+      CRYSTA_BUILD_JOBS: ${{ startsWith(matrix.runner, 'ubuntu') && '2' || '' }}
       CMAKE_GENERATOR: ${{ startsWith(matrix.runner, 'macos') && 'Ninja' || 'Unix Makefiles' }}
     steps:
       - *checkout

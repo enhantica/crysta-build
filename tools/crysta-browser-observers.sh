@@ -35,6 +35,13 @@ fi
 SCRATCH="$(mktemp -d)"
 trap 'rm -rf "$SCRATCH"' EXIT
 status=0
+# An empty list is written as ${list[@]+...}: the bash 3.2 of a Mac takes it for an unset name.
+failures=()
+# Each failure is named again at the end: the builds after it print hundreds of lines.
+failed() {
+  status=1
+  failures+=("$1")
+}
 # The observer builds are crysta builds for wasm, configured as wasm-build.sh configures them: Emscripten's own
 # toolchain, not the environment's compilers or its Eigen.
 if [ "$phase" = threads ]; then
@@ -49,9 +56,9 @@ if [ "$phase" = threads ]; then
     if (unset CC CXX CFLAGS CXXFLAGS CPPFLAGS LDFLAGS CONDA_PREFIX CMAKE_CXX_COMPILER_LAUNCHER CMAKE_C_COMPILER_LAUNCHER
       python "$SRC/tests/fixtures/web_parallel/build.py" "$mode" --emsdk "$EMSDK" --output "$SCRATCH/observer-$mode"); then
       (cd "$SRC" && node --experimental-websocket tests/system/manual/web_parallel_witness.mjs "$SCRATCH/observer-$mode" \
-        tests/fitting/ncaf-wish-3bank-s5/project "$OUT/witness-$mode" "$CHROME" "${control[@]}") || status=1
+        tests/fitting/ncaf-wish-3bank-s5/project "$OUT/witness-$mode" "$CHROME" ${control[@]+"${control[@]}"}) || failed "$mode: the witness, see its own lines above"
     else
-      status=1
+      failed "$mode: the build"
     fi
     rm -rf "$SCRATCH/observer-$mode/build"
   done
@@ -80,13 +87,16 @@ if [ "$phase" = simd ]; then
         said=$(sed -n 's/^AssertionError \[ERR_ASSERTION\]: //p' "$SCRATCH/simd-$mode.log")
         if [ "$witness" != 1 ] || [ "$(printf '%s\n' "$said" | grep -c .)" != 1 ] ||
           ! python "$ROOT/tools/ci/known_reds.py" finding "$ROOT/recipe/tools/crysta-known-reds.toml" browser-simd "$mode: $said"; then
-          status=1
+          failed "$mode: exit $witness, ${said:-no assertion}"
         fi
       fi
     else
-      status=1
+      failed "$mode: the build"
     fi
     rm -rf "$SCRATCH/simd-$mode/build"
   done
 fi
+for failure in ${failures[@]+"${failures[@]}"}; do
+  echo "crysta-browser-observers: FAILED $failure" >&2
+done
 exit "$status"

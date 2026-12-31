@@ -3,6 +3,7 @@
 
 import os
 import sys
+import tempfile
 import types
 import unittest
 from pathlib import Path
@@ -79,6 +80,47 @@ class State(unittest.TestCase):
 
     def test_full_sees_a_release_that_came_out_meanwhile(self):
         self.assertEqual(self.ask('full', out=((), SEALED), done=(5, 1)), ('false', 0))
+
+
+class Machine(unittest.TestCase):
+    def ask(self, *later, flags='avx512f', kept=True):
+        """The first of the six jobs stored a record and failed; `later` is its next execution."""
+        name = f'crysta-avx512-{SHA}'
+        first = {
+            'name': 'crysta / avx512 · Linux · 1/6',
+            'id': 1,
+            'run_attempt': 1,
+            'status': 'completed',
+            'conclusion': 'failure',
+        }
+        record = {'id': 9, 'name': name, 'workflow_run': {'id': 7}}
+        with (
+            tempfile.TemporaryDirectory() as folder,
+            mock.patch.dict(os.environ, {'GITHUB_RUN_ID': '7'}),
+            mock.patch.object(crysta_pin, 'artifacts', return_value=[record] if kept else []),
+            mock.patch.object(
+                crysta_pin, 'api', return_value=[first, *(first | j for j in later)]
+            ),
+            mock.patch.object(
+                crysta_pin,
+                'uploads',
+                side_effect=lambda _, job: {9: name} if job['id'] == 1 else {},
+            ),
+        ):
+            cpuinfo = Path(folder) / 'cpuinfo'
+            cpuinfo.write_text(f'flags : {flags}\n', encoding='utf-8')
+            return crysta_pin.machine('o/r', SHA, cpuinfo)
+
+    def test_the_first_machine_that_has_it_runs_the_tests(self):
+        self.assertTrue(self.ask(kept=False))
+        self.assertFalse(self.ask(kept=False, flags='avx2'))
+
+    def test_an_earlier_jobs_result_stands_even_when_red(self):
+        self.assertFalse(self.ask())
+
+    def test_a_failed_job_run_again_tests_again(self):
+        again = {'id': 2, 'run_attempt': 2, 'status': 'in_progress', 'conclusion': None}
+        self.assertTrue(self.ask(again))
 
 
 if __name__ == '__main__':

@@ -7,7 +7,7 @@ Each crysta job counts by its latest execution across the run's attempts. The Py
 parts are the ones edi's tools/ci/ci-shards.json plans; each must have its latest execution and the
 outcome record whose upload that execution's own log names by ID, never an earlier attempt's.
 On the Linux set a red part of the nightly group is set aside by its job, with or without a
-record: the long-test rule (owner, 2026-12-20). Every other red crysta job, a missing part or a
+record: the long-test rule. Every other red crysta job, a missing part or a
 missing record fails.
 
 DIR receives records/<artifact>/ for each part, capable/ with the AVX-512 job's record when its

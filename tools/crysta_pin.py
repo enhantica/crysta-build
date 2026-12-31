@@ -22,6 +22,7 @@ import sys
 import time
 from pathlib import Path
 
+from crysta_parts import CAPABLE, api, latest, stored_by, uploads
 from crysta_recipe import gh, recipe
 from crysta_sdk import COMPILED, NATIVE
 from crysta_sdk_reuse import index_name, newest, trusted
@@ -108,9 +109,20 @@ def state(repo: str, sha: str, asked: str) -> str:
 
 
 def machine(repo: str, sha: str, cpuinfo: Path = Path('/proc/cpuinfo')) -> bool:
-    """Whether this job is the one that runs the tests that need AVX-512."""
+    """Whether this job is the one that runs the tests that need AVX-512.
+
+    An earlier job's record counts by the job's latest execution: a failed job that is run again
+    must not take its own old record for a result and pass without a test.
+    """
     name, own = MACHINE.format(sha=sha), int(os.environ['GITHUB_RUN_ID'])
-    if any((a.get('workflow_run') or {}).get('id') == own for a in artifacts(repo, name)):
+    kept = [a for a in artifacts(repo, name) if (a.get('workflow_run') or {}).get('id') == own]
+    listed = f'repos/{repo}/actions/runs/{own}/jobs?filter=all&per_page=100'
+    earlier = [
+        job
+        for title, job in latest(api(listed, 'jobs') if kept else []).items()
+        if title.startswith(CAPABLE[0]) and job.get('status') == 'completed'
+    ]
+    if any(stored_by(uploads(repo, job), kept, name) for job in earlier):
         print('crysta-pin: an earlier job of this run has tested it', file=sys.stderr)
         return False
     lines = cpuinfo.read_text(encoding='utf-8').splitlines()

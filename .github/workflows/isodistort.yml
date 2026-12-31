@@ -1,11 +1,10 @@
 # The ISODISTORT reference: crysta's magnetic irreps, order-parameter directions and symmetry modes compared with the
-# ISODISTORT web service once a night. It has its own workflow because it alone needs a write permission, for the day's
-# request counter, which is a git reference, and because its traffic has a daily budget.
+# ISODISTORT web service. It has its own workflow because it alone needs a write permission, for the day's request
+# counter, which is a git reference, and because its traffic has a daily budget. edi runs the same comparison every night
+# with a counter of its own, so this one is started by hand until edi's ends: together they would exceed that budget.
 name: ISODISTORT reference
 
 on:
-  schedule:
-    - cron: '45 1 * * *'
   workflow_dispatch:
 
 permissions:
@@ -81,7 +80,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cd "$RUNNER_TEMP/crysta"
-          pixi run isodistort-nightly -- --live --slug "$GITHUB_REPOSITORY"
+          # The service's pages of a failing case stay on this machine and go with it. The summary names the seed
+          # and the case, which are enough to draw it again.
+          pixi run isodistort-nightly -- --live --slug "$GITHUB_REPOSITORY" --retain-dir "$RUNNER_TEMP/isodistort-cases"
       - name: The run's summary
         if: always()
         run: |
@@ -89,11 +90,3 @@ jobs:
           if [ -f "$summary" ]; then
             { echo '```json'; cat "$summary"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Keep the failing cases
-        if: always()
-        uses: ./.github/actions/store
-        with:
-          artifact: isodistort-failing-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/crysta/build/isodistort/reference/retained/
-          retention-days: 14
-          if-no-files-found: ignore
