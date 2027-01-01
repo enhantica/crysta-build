@@ -225,7 +225,7 @@ jobs:
         if: steps.have.outputs.sdk != 'true'
         run: pixi install --manifest-path "$RUNNER_TEMP/crysta/pixi.toml" -e cpp-ci --frozen
       - name: Build, test and pack the SDK
-        timeout-minutes: ${{ matrix.platform == 'win-64' && 110 || matrix.platform == 'osx-arm64' && 49 || 90 }}
+        timeout-minutes: ${{ matrix.platform == 'win-64' && 110 || matrix.platform == 'osx-arm64' && 75 || 90 }}
         if: steps.have.outputs.sdk != 'true'
         env:
           SHA: ${{ needs.resolve.outputs.sha }}
